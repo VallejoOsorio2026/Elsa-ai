@@ -31,18 +31,26 @@ def test_rules_are_numbered_without_gaps() -> None:
     assert numbers == list(range(1, len(numbers) + 1))
 
 
-def test_relevance_identifier_and_figure_rules_are_present() -> None:
+def test_relevance_and_figure_rules_are_present_and_short() -> None:
     text = SYSTEM_PROMPT.lower()
     # Pertinencia: contestar otra pregunta con evidencia real no es responder.
     assert "otra pregunta" in text
-    # Identificadores: un código parecido es otro elemento.
-    assert "identificador parecido" in text
-    # Cifras: cada una pertenece a su elemento, medición y condición.
-    assert "cada cifra pertenece" in text
-    # Ambigüedad: enumerar todos los elementos, también los de tablas.
-    assert "tablas" in text
-    # Sin inferencias propias.
-    assert "no deduzcas" in text
+    # Cifras con su elemento; varios elementos, cada uno con su dato.
+    assert "cada cifra va con el elemento" in text
+    # A04.1: con 14 reglas largas Phi-4-mini empeoró. El mensaje se mantiene corto;
+    # los controles que el modelo no cumple los aplica el servicio (answer_checks).
+    assert len(re.findall(r"^\d+\. ", SYSTEM_PROMPT, flags=re.MULTILINE)) <= 14
+
+
+def test_the_prompt_has_no_placeholder_the_model_could_copy() -> None:
+    # A04.1: «<dato tal como lo dice la evidencia>» apareció copiado en una respuesta.
+    assert "<" not in SYSTEM_PROMPT and ">" not in SYSTEM_PROMPT
+
+
+def test_the_marker_example_shows_one_bracket_per_marker() -> None:
+    # Phi agrupaba «[E1, E2, E3]». El ejemplo muestra «[E1][E3]»; el servicio, además,
+    # normaliza los grupos (answer_checks.normalise_markers).
+    assert "[E1][E3]" in SYSTEM_PROMPT
 
 
 def test_injection_and_permission_rules_survive_the_renumbering() -> None:

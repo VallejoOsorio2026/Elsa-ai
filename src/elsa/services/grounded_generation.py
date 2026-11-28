@@ -19,6 +19,13 @@ import asyncio
 import logging
 from collections.abc import Sequence
 
+from elsa.core.answer_checks import (
+    figures_missing_from_citations,
+    has_placeholder,
+    missing_identifiers,
+    normalise_markers,
+    off_topic,
+)
 from elsa.core.answers import (
     AnswerAudit,
     AnswerStatus,
@@ -120,6 +127,18 @@ class GroundedGenerationService:
             # tiende a rellenar, que es justo lo que no queremos.
             return self._no_evidence(evidence, context, request_id)
 
+        # Controles previos, sin modelo (A04.1). Un código que no está en ningún pasaje
+        # autorizado no se describe, y con evidencia débil de otro tema no se pregunta al
+        # modelo: en PC1 respondía con un dato real de otro apartado, bien citado.
+        if missing_identifiers(question, context):
+            return self._no_evidence(
+                evidence, context, request_id, extra=(AnswerWarning.IDENTIFIER_NOT_IN_EVIDENCE,)
+            )
+        if evidence.strength is EvidenceStrength.WEAK and off_topic(question, context):
+            return self._no_evidence(
+                evidence, context, request_id, extra=(AnswerWarning.OFF_TOPIC_EVIDENCE,)
+            )
+
         messages = build_messages(question, context)
         try:
             async with asyncio.timeout(self._timeout_seconds):
@@ -139,8 +158,9 @@ class GroundedGenerationService:
                 "llm_empty_response", evidence, context, request_id, model=result.model
             )
 
-        report = check_grounding(result.content, context)
-        return self._verified(result.content, report, evidence, context, request_id, result.model)
+        raw = normalise_markers(result.content)
+        report = check_grounding(raw, context)
+        return self._verified(raw, report, evidence, context, request_id, result.model)
 
     # ------------------------------------------------------------------
     # Composición del resultado
@@ -169,8 +189,24 @@ class GroundedGenerationService:
         if evidence.strength is EvidenceStrength.WEAK:
             warnings.append(AnswerWarning.WEAK_EVIDENCE)
 
+        # Controles posteriores (A04.1): una cifra con unidad tiene que estar en lo citado, y
+        # un marcador de posición no es un dato. Cualquiera de los dos impide `ANSWERED`.
+        by_marker = context.by_marker()
+        cited_texts = [
+            by_marker[c.marker].content for c in report.citations if c.marker in by_marker
+        ]
+        downgrade = False
+        if figures_missing_from_citations(raw, cited_texts):
+            warnings.append(AnswerWarning.FIGURE_NOT_IN_CITATION)
+            downgrade = True
+        if has_placeholder(raw):
+            warnings.append(AnswerWarning.PLACEHOLDER_IN_ANSWER)
+            downgrade = True
+
         text = visible_answer(raw, report.invalid_markers)
         status = _status_for(report, evidence)
+        if downgrade and status is AnswerStatus.ANSWERED:
+            status = AnswerStatus.PARTIAL
         return GroundedAnswer(
             status=status,
             answer=text or _NO_EVIDENCE_MESSAGE,
@@ -188,13 +224,18 @@ class GroundedGenerationService:
         )
 
     def _no_evidence(
-        self, evidence: EvidenceSet, context: BuiltContext, request_id: str | None
+        self,
+        evidence: EvidenceSet,
+        context: BuiltContext,
+        request_id: str | None,
+        *,
+        extra: Sequence[AnswerWarning] = (),
     ) -> GroundedAnswer:
         return GroundedAnswer(
             status=AnswerStatus.NO_EVIDENCE,
             answer=_NO_EVIDENCE_MESSAGE,
             sufficiency=Sufficiency.INSUFFICIENT,
-            warnings=order_warnings(_context_warnings(context)),
+            warnings=order_warnings([*_context_warnings(context), *extra]),
             audit=_audit(evidence, context, request_id, llm_called=False),
         )
 
