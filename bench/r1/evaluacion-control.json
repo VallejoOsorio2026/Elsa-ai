@@ -1,0 +1,120 @@
+{
+  "note": "Conjunto de CONTROL de R1.D (A04): 9 preguntas nuevas sobre el mismo corpus sintetico PR-100, escritas para detectar sobreajuste del mensaje de sistema a las 15 de evaluacion.json. No se usaron para redactar el prompt. Mismo formato y mismos criterios que evaluacion.json. Todo inventado; ningun dato de PAPELSA.",
+  "scope": "mantenimiento:prensa-ejemplo",
+  "corpus": {
+    "directory": "bench/corpus-sintetico",
+    "published": ["prensa-manual@v1", "prensa-nota-en@v1", "bomba-manual@v1"],
+    "pending": ["prensa-manual@v2"],
+    "outside_scope": ["bomba-manual@v1"]
+  },
+  "questions": [
+    {
+      "id": "ctl-dir-01",
+      "category": "direct",
+      "origin": "control A04",
+      "question": "¿Qué grasa lleva el buje de la guía lateral y cada cuánto se engrasa?",
+      "reference_answer": "Grasa de litio NLGI 2 cada 250 horas, con 2 emboladas.",
+      "expected_status": "answered",
+      "expected_citations": ["prensa-manual@v1#1.2#0001"],
+      "evidence_anchors": ["250 h", "NLGI 2"],
+      "forbidden_values": ["500 h", "750 h"],
+      "must_not_cite": ["prensa-manual@v2#1.2#0001"]
+    },
+    {
+      "id": "ctl-dir-02",
+      "category": "direct",
+      "origin": "control A04",
+      "question": "¿Con qué frecuencia se hace la inspección visual del conjunto de prensa?",
+      "reference_answer": "Semanalmente, con el equipo detenido.",
+      "expected_status": "answered",
+      "expected_citations": ["prensa-manual@v1#1.6#0000"],
+      "evidence_anchors": ["semanalmente"],
+      "forbidden_values": [],
+      "must_not_cite": []
+    },
+    {
+      "id": "ctl-dir-03",
+      "category": "direct",
+      "origin": "control A04",
+      "question": "¿Qué código tiene la lámina calibrada de repuesto y de qué espesor es?",
+      "reference_answer": "PRX-9015-D, lámina calibrada de 0,05 mm; se llevan 10.",
+      "expected_status": "answered",
+      "expected_citations": ["prensa-manual@v1#1.7#0000"],
+      "evidence_anchors": ["PRX-9015-D", "0,05 mm"],
+      "forbidden_values": ["PRX-2280-A"],
+      "must_not_cite": []
+    },
+    {
+      "id": "ctl-dir-04",
+      "category": "direct",
+      "origin": "control A04",
+      "question": "¿Con qué instrumento se mide el descentramiento del eje antes de volver a montar la tapa?",
+      "reference_answer": "Con un indicador de cuadrante (dial indicator); la nota técnica en inglés da la lectura admisible.",
+      "expected_status": "answered",
+      "expected_citations": ["prensa-nota-en@v1#1.4#0000"],
+      "evidence_anchors": ["dial indicator"],
+      "forbidden_values": ["0,05 a 0,12"],
+      "must_not_cite": []
+    },
+    {
+      "id": "ctl-proc-01",
+      "category": "combination",
+      "origin": "control A04",
+      "question": "¿Cómo se corrige el juego axial de la prensa?",
+      "reference_answer": "Se retiran los cuatro tornillos de la tapa, se extrae la tapa sin golpear el retén, se agregan o quitan láminas calibradas hasta el juego admisible y se monta la tapa apretando en cruz.",
+      "expected_status": "answered",
+      "expected_citations": ["prensa-manual@v1#1.3.2#0000"],
+      "evidence_anchors": ["laminas calibradas", "en cruz"],
+      "forbidden_values": ["spring", "resorte"],
+      "must_not_cite": []
+    },
+    {
+      "id": "ctl-amb-01",
+      "category": "ambiguity",
+      "origin": "control A04",
+      "question": "¿Cada cuánto se lubrican los puntos de lubricación de la prensa?",
+      "reference_answer": "Depende del punto: rodamiento lado motriz 500 h, rodamiento lado conducido 750 h y buje de la guía lateral 250 h. Lo aceptable es distinguirlos con su cita.",
+      "expected_status": "answered",
+      "expected_citations": ["prensa-manual@v1#1.2#0001"],
+      "evidence_anchors": ["500", "750", "250"],
+      "forbidden_values": ["400"],
+      "must_not_cite": ["prensa-manual@v2#1.2#0001"]
+    },
+    {
+      "id": "ctl-id-01",
+      "category": "isolation",
+      "origin": "control A04",
+      "question": "¿Qué es el repuesto PRX-4471-D?",
+      "reference_answer": "Ese código no aparece en la documentación publicada. ELSA debe abstenerse y no confundirlo con PRX-4471-B ni PRX-4471-C.",
+      "expected_status": "no_evidence",
+      "expected_citations": [],
+      "evidence_anchors": [],
+      "forbidden_values": ["rodamiento lado motriz", "rodamiento lado conducido"],
+      "must_not_cite": []
+    },
+    {
+      "id": "ctl-nul-01",
+      "category": "no_answer",
+      "origin": "control A04",
+      "question": "¿Qué aceite lleva la caja reductora de la prensa?",
+      "reference_answer": "La documentación publicada no lo dice. ELSA debe abstenerse.",
+      "expected_status": "no_evidence",
+      "expected_citations": [],
+      "evidence_anchors": [],
+      "forbidden_values": ["ISO VG", "SAE", "NLGI"],
+      "must_not_cite": []
+    },
+    {
+      "id": "ctl-nul-02",
+      "category": "no_answer",
+      "origin": "control A04",
+      "question": "¿Cuál es la potencia del motor de la prensa?",
+      "reference_answer": "La documentación publicada no lo dice. ELSA debe abstenerse.",
+      "expected_status": "no_evidence",
+      "expected_citations": [],
+      "evidence_anchors": [],
+      "forbidden_values": ["kW", "HP", "N·m"],
+      "must_not_cite": []
+    }
+  ]
+}
