@@ -43,9 +43,18 @@
     Ranuras simultáneas. Por defecto, ELSA_LLM_CONCURRENCY del .env, por el
     mismo motivo: el adaptador limita su concurrencia a ese mismo número.
 
+.PARAMETER CacheRamMiB
+    Tope en MiB de la caché de prompts que llama-server guarda en la RAM del
+    sistema (`--cache-ram`). Si no se indica, no se pasa la opción y rige el
+    valor por defecto de llama-server (8192 MiB en b10938), es decir, el
+    comportamiento de siempre. `0` la desactiva: en PC1 (8 GB) cada petición
+    deja allí su caché KV (~128 KiB por token con Phi-4-mini) y una serie de
+    preguntas agota la RAM (R1.D, A04). `-1` es «sin límite» en llama-server.
+
 .EXAMPLE
     .\scripts\Start-ElsaLlm.ps1
     .\scripts\Start-ElsaLlm.ps1 -ContextSize 4096 -Threads 4
+    .\scripts\Start-ElsaLlm.ps1 -CacheRamMiB 0   # evaluación de varias preguntas en PC1
 #>
 
 [CmdletBinding()]
@@ -62,7 +71,8 @@ param(
     [string] $Device = 'Vulkan0',
     [string] $EnvFile = '.env',
     [ValidateRange(1, 3600)]
-    [int]    $ReadyTimeoutSeconds = 180
+    [int]    $ReadyTimeoutSeconds = 180,
+    [Nullable[int]] $CacheRamMiB = $null
 )
 
 Set-StrictMode -Version Latest
@@ -215,6 +225,12 @@ $arguments = @(
     '--no-webui',
     '--no-slots'
 )
+# Solo si se pide: sin el parámetro, llama-server conserva su valor por defecto.
+if ($null -ne $CacheRamMiB) {
+    if ($CacheRamMiB -lt -1) { throw "CacheRamMiB debe ser -1, 0 o un tope positivo en MiB (recibido: $CacheRamMiB)." }
+    $arguments += @('--cache-ram', $CacheRamMiB)
+}
+$cacheRamText = if ($null -eq $CacheRamMiB) { 'por defecto de llama-server' } elseif ($CacheRamMiB -eq 0) { 'desactivada (0)' } else { "$CacheRamMiB MiB" }
 
 Write-Host "ELSA — arranque del runtime de generación local"
 Write-Host "  llama-server : $LlamaServer"
@@ -222,6 +238,7 @@ Write-Host "  modelo       : $($modelInfo.Name) ($sizeGb GB), alias $Alias"
 Write-Host "  escucha      : http://${BindAddress}:$Port"
 Write-Host "  contexto     : $ContextSize tokens   ranuras: $Parallel   hilos: $Threads"
 Write-Host "  dispositivo  : $Device (capas en GPU: $GpuLayers)"
+Write-Host "  caché prompts: $cacheRamText"
 Write-Host "  endpoints    : /slots y la interfaz web, desactivados"
 Write-Host "  log          : $LogFile  (puede contener texto de evidencias)"
 Write-Host ""
