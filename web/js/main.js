@@ -79,6 +79,29 @@ const ROUTES = [
   },
 ];
 
+/**
+ * Aplicaciones independientes de PAPELSA, enlazadas desde la barra lateral.
+ *
+ * Son direcciones fijas: no llevan token, identidad, parámetros ni estado de
+ * ELSA, y abren en otra pestaña sin `opener` ni `referrer`. Mostrar el enlace
+ * no promete acceso: cada aplicación aplica su propia identidad y permisos.
+ * Consultar Materiales desde el chat de ELSA es una capacidad aún pendiente.
+ */
+const EXTERNAL_TOOLS = [
+  {
+    href: 'https://materiales.elsa-ai.link',
+    label: 'Materiales',
+    icon: '📦',
+    note: 'Aplicación independiente',
+  },
+  {
+    href: 'https://parada.elsa-ai.link',
+    label: 'Parada Anual',
+    icon: '🗓',
+    note: 'Piloto de pruebas · aplicación independiente',
+  },
+];
+
 function currentPath() {
   const hash = window.location.hash.replace(/^#/, '');
   return hash || '/chat';
@@ -149,7 +172,11 @@ function buildSidebar(route) {
       el('div', { class: 'product-name', text: 'ELSA' }),
       el('p', { text: 'Asistente de mantenimiento · Planta Molino Barbosa' }),
     ]),
-    nav,
+    el('nav', { class: 'nav-section', 'aria-label': 'Asistente ELSA' }, [
+      el('p', { class: 'nav-heading', 'aria-hidden': 'true', text: 'Asistente ELSA' }),
+      nav,
+    ]),
+    buildExternalTools(),
     el('div', { class: 'sidebar-footer' }, [
       el('div', { text: state.me?.display_name || 'Sesión activa' }),
       el(
@@ -166,6 +193,46 @@ function buildSidebar(route) {
         [el('span', { class: 'nav-icon', 'aria-hidden': 'true', text: '⏻' }), 'Cerrar sesión'],
       ),
     ]),
+  ]);
+}
+
+/** Enlaces a las aplicaciones independientes, separados de las rutas de ELSA. */
+function buildExternalTools() {
+  const list = el(
+    'ul',
+    { class: 'nav' },
+    EXTERNAL_TOOLS.map((tool) =>
+      el('li', {}, [
+        el(
+          'a',
+          {
+            class: 'nav-link nav-link-external',
+            href: tool.href,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+          },
+          [
+            el('span', { class: 'nav-icon', 'aria-hidden': 'true', text: tool.icon }),
+            el('span', { class: 'nav-text' }, [
+              el('span', { text: tool.label }),
+              el('span', { class: 'nav-note', text: tool.note }),
+            ]),
+            el('span', { class: 'nav-external-mark', 'aria-hidden': 'true', text: '↗' }),
+            el('span', { class: 'visually-hidden', text: ' (se abre en otra pestaña)' }),
+          ],
+        ),
+      ]),
+    ),
+  );
+  return el('nav', { class: 'nav-section', 'aria-label': 'Herramientas independientes' }, [
+    el('p', { class: 'nav-heading', 'aria-hidden': 'true', text: 'Herramientas independientes' }),
+    list,
+    el('p', {
+      class: 'nav-hint',
+      text:
+        'Cada una pide su propio acceso. Consultar Materiales desde este chat aún no ' +
+        'está disponible.',
+    }),
   ]);
 }
 

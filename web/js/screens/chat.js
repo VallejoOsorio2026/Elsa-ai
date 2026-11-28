@@ -76,8 +76,8 @@ function renderLog(log) {
 
 function buildIntro() {
   const name = state.asset?.name || state.scope?.asset || 'el equipo';
-  return el('div', { class: 'empty stack-sm' }, [
-    el('p', { text: `Pregunta sobre ${name}.` }),
+  return el('div', { class: 'empty chat-intro stack-sm' }, [
+    el('h2', { class: 'chat-intro-title', text: `Pregunta sobre ${name}.` }),
     el('p', {
       class: 'muted',
       text:
