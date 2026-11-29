@@ -185,10 +185,15 @@ Ninguna.
    - el filtro de A05.1-P con BGE-M3 cargado;
    - la respuesta `busy` ante dos consultas simultáneas.
    El bloque se cierra sin ella por decisión de Juan.
+   - **DECISIÓN TOMADA (Juan, 2026-11-29):**
+     - acepta el cierre local de A05.3 con la validación HTTP pendiente;
+     - las validaciones HTTP pendientes se ejecutarán **conjuntamente durante la integración final**;
+     - se conservan los cambios, las evidencias de `%LOCALAPPDATA%\ELSA\`, el permiso D1 y el contrato para B.
 2. CI de la suite completa.
 3. El ADR de A05.4, que debe recoger la compuerta, los motivos de degradación y los estados del validador de A04.1.
 4. El redespliegue de Render, para que el relay transmita los campos nuevos. No está autorizado.
 
 ## 21. Siguiente bloque
 A05.2 (modo generativo experimental): usará `intensive_gate.run(..., timeout_seconds=assistant_generation_timeout_seconds)`.
-No empieza sin autorización.
+**Aplazado** por decisión de Juan (2026-11-29). El Frente A queda en pausa y se retoma el Frente C. A05.2 no empieza sin
+una autorización nueva.
