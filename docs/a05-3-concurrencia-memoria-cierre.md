@@ -107,8 +107,19 @@ Ninguno.
 - **Escrituras en TEST:** ninguna.
 
 ## 13. Incidentes
-Un heredoc de bash truncó el fragmento del script de validación. Se reescribió con la herramienta de archivos, sin
-efecto en el repositorio.
+1. Un heredoc de bash truncó el fragmento del script de validación. Se reescribió con la herramienta de archivos, sin
+   efecto en el repositorio.
+2. **Primer lanzamiento detenido antes de empezar:** el plan fijaba el HEAD `14bd6d3` y el commit de los docs lo movió
+   a `8a1c249`. Se corrigió el plan. No se inició sesión ni se arrancó la API.
+3. **Primera validación NO CONCLUYENTE** (`run-20261129-144828`, HECHO MEDIDO):
+   - **Arranque:** con Claude cerrado había 5177 MB libres y el precheck del script pasó con 5134 MB.
+   - **Coste de la API:** Python, FastAPI y los pools consumieron unos 170 MB antes de que el contenedor midiera, así
+     que midió 4965 MB.
+   - **Respuesta del contenedor:** declaró `memory_low` y no cargó BGE-M3. El umbral de arranque funcionó como debía.
+     El script se detuvo sin consultas ni escrituras.
+   - **Corrección (solo en el script, umbrales sin cambios):** antes de arrancar la API se exige un colchón de 300 MB
+     sobre los 5120 MB. Se espera hasta 120 s a que Windows libere la memoria de Claude; si no llega, se para con la
+     lista de los mayores consumidores.
 
 ## 14–17. Git, ramas, commits y PR
 - Rama `claude/a05-assistant-rag`.
