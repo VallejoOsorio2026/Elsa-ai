@@ -170,11 +170,44 @@ JSON como UTF-8. Hay que comprobarlo en la interfaz (B).
 
 **Contrato para B:** [`a05-contrato-frente-b.md`](a05-contrato-frente-b.md).
 
+## Adenda 2 (2026-11-29): ajuste de pertinencia documental (A05.1-P) — autorizado por Juan
+
+- **Qué hace:** sobre el conjunto recuperado, sin modelo, se reutilizan los controles de A04.1.
+  - `missing_identifiers`: si el código preguntado no aparece en ningún pasaje, `no_evidence` con
+    `filtered_reason=identifier_not_in_evidence`.
+  - `off_topic`, **solo con evidencia `weak`**: si ningún pasaje comparte un término de tema con la pregunta,
+    `no_evidence` con `filtered_reason=off_topic_evidence`.
+  - No filtra pasaje a pasaje: basta un pasaje pertinente para conservar el conjunto. `sufficient` nunca pasa por el
+    segundo filtro.
+- **Cambio en A04.1 (`drop_common=False`, solo en el modo documental):** un caso no visto («¿con qué frecuencia se
+  lubrican los cojinetes?») se descartaba porque la regla de A04.1 ignora los términos presentes en la mayoría de los
+  pasajes. En el modo documental, ese término indica precisamente que el conjunto trata del tema. Los nombres del equipo
+  y del documento ya se excluyen por la procedencia. La generación (A04.1) conserva el criterio original.
+- **Pruebas:** 7 nuevas en `test_api_assistant_documents.py` y 1 en `test_answer_checks.py`, con textos genéricos
+  inventados. 182 pruebas afectadas en verde. Ruff limpio; mypy solo marca el aviso conocido de `bench/runner.py`.
+- **Comprobación en seco sobre los pasajes reales de A05.1-S** (más casos no vistos, `*`):
+
+| Pregunta | Resultado | ¿Correcto? |
+|---|---|---|
+| Engrase / juego axial / PRX-4471-B | se conservan | ✔ |
+| Neumáticos | `no_evidence` (`off_topic_evidence`) | ✔ |
+| ¿Con qué frecuencia se lubrican los cojinetes?* | se conservan | ✔ (sinónimo) |
+| ¿Qué holgura axial se permite en el eje?* | se conservan | ✔ (sinónimo) |
+| ¿Qué es el repuesto BOX-4471-B?* | `no_evidence` (`identifier_not_in_evidence`) | ✔ |
+| ¿Potencia del motor?* / ¿voltaje del tablero?* | `no_evidence` (`off_topic_evidence`) | ✔ |
+
+- **Limitación (INFERENCIA):** el filtro es léxico, por raíz de 6 letras. Un sinónimo sin ninguna raíz común con los
+  pasajes, o una pregunta en español contra pasajes solo en inglés, se descartaría.
+- **Perfil operativo de PC1:** `scripts\Start-ElsaMode.ps1 -Semantic`.
+  - Fija el canal semántico **solo en esa sesión** (el `.env` y la configuración global no cambian) y se niega si
+    llama-server está en marcha.
+  - El contenedor aplica su umbral de 5120 MB.
+  - Atajo local con avisos de RAM: `%LOCALAPPDATA%\ELSA\pc1\Start-ElsaMode-Semantico.ps1`.
+  - **No se ha ejecutado** con el agente.
+
 ## 20. Pendientes
-1. **Recuperación en lenguaje natural:** resuelta con el canal semántico (adenda). Quedan dos decisiones:
-   - si se enciende por defecto en PC1. Exige más de 5 GB libres al arrancar, sin Claude;
-   - si se aplica a los pasajes documentales con evidencia `weak` el control de pertinencia de A04.1, `off_topic`, para
-     que la pregunta sin evidencia devuelva `no_evidence`. Es un cambio funcional y requiere autorización.
+1. **Recuperación en lenguaje natural:** resuelta con el canal semántico y el ajuste de pertinencia (adendas 1 y 2).
+   Queda pendiente validar en vivo el ajuste de pertinencia y decidir si `-Semantic` pasa a ser el modo habitual de PC1.
 2. **Opciones anteriores, que quedan como alternativa:**
    - **(a)** encender el canal semántico en PC1. Ya existe, pero exige más de 5 GB libres al arrancar y BGE-M3
      ocupa unos 2 GB;

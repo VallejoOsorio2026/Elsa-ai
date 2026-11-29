@@ -27,6 +27,8 @@ documents: null | {
   ]
   channels_queried: ["exact"?, "lexical", "semantic"?]
   evidence_strength: "sufficient" | "weak" | "none"
+  filtered_reason: null | "identifier_not_in_evidence" | "off_topic_evidence"
+                                     # por qué se descartaron los pasajes (status pasa a "no_evidence")
 }
 degradation: null | { reason: "semantic_unavailable" | "documents_unavailable", detail: str }
 ```
@@ -37,10 +39,16 @@ degradation: null | { reason: "semantic_unavailable" | "documents_unavailable", 
 ## 4. Reglas de presentación (obligatorias)
 1. **Los pasajes son extractos literales con su cita, no una respuesta redactada.** Hay que mostrarlos así, con
    documento, versión, sección y páginas. `is_generated` sigue siendo `false`.
-2. **`evidence_strength = "weak"` → no concluyente.**
-   - Mostrar un aviso visible: «Pasajes relacionados; puede que no respondan exactamente a la pregunta».
-   - **Con el canal semántico, una pregunta sin respuesta en el corpus devuelve igualmente pasajes vecinos de otro
-     tema**, con estado `found` y fuerza `weak` (§6). La interfaz no debe presentarlos como respuesta.
+2. **`evidence_strength = "weak"` → no concluyente.** Mostrar un aviso visible: «Pasajes relacionados; puede que no
+   respondan exactamente a la pregunta».
+   - **Desde el ajuste de pertinencia (A05.1-P)**, el backend descarta los conjuntos claramente ajenos y devuelve
+     `no_evidence`, con `filtered_reason` y `passages: []`:
+     - `identifier_not_in_evidence`: la pregunta nombra un código que no aparece en ningún pasaje;
+     - `off_topic_evidence`: evidencia débil y ningún pasaje comparte un término de tema con la pregunta.
+   - Mostrar `documents.message` («Encontré pasajes cercanos, pero ninguno trata de lo que preguntas…»). Es una
+     ausencia de evidencia, no un error.
+   - El filtro es **léxico y conservador**: basta un pasaje que trate el tema para conservar el conjunto. Puede
+     quedar algún `weak` poco útil, que se sigue mostrando como no concluyente.
 3. **`"sufficient"`:** hay coincidencia exacta (código) o acuerdo entre canales. Se pueden destacar.
 4. **`no_evidence`:** mostrar `documents.message`. No es un fallo.
 5. **`unavailable` o `degradation` presente:** mostrar el aviso de `detail` sin alarmar. BOM, AMEF y Materiales siguen
@@ -61,7 +69,17 @@ redespliegue no forma parte de A05.1.
 | ¿Cada cuánto hay que engrasar los rodamientos? | `found` / `weak` | D1: «2 Lubricación de rodamientos» (500 h y 750 h) ✔ |
 | ¿Cuál es el juego axial admisible? | `found` / `weak` | D1: «3.1 Medición» (0,05 a 0,12 mm) ✔ |
 | ¿Qué es el repuesto PRX-4471-B? | `found` / `sufficient` | D1: «7 Repuestos del conjunto» (exacto + léxico + semántico) ✔ |
-| ¿Presión de inflado de los neumáticos? (no está en el corpus) | `found` / **`weak`** | D1: «4 Par de apriete»: **de otro tema** ⚠ |
+| ¿Presión de inflado de los neumáticos? (no está en el corpus) | `found` / **`weak`** → con A05.1-P: **`no_evidence`**, `off_topic_evidence` | D1: «4 Par de apriete», de otro tema: se descarta |
 | Activo `tampella` sin permiso | HTTP 403 | — ✔ |
 
 Ningún pasaje de la versión 2 pendiente. Todas las respuestas superan la validación estricta del relay.
+
+**Ajuste de pertinencia (A05.1-P), aplicado en seco sobre esos mismos pasajes reales**, más casos no vistos (`*`):
+- **Se conservan:**
+  - el engrase, el juego axial y PRX-4471-B;
+  - «¿Con qué frecuencia se lubrican los cojinetes?»* (sinónimo);
+  - «¿Qué holgura axial se permite en el eje?»* (sinónimo).
+- **Pasan a `no_evidence`:**
+  - los neumáticos y la potencia del motor* (`off_topic_evidence`);
+  - el voltaje del tablero* (`off_topic_evidence`);
+  - BOX-4471-B* (`identifier_not_in_evidence`).

@@ -123,7 +123,11 @@ def _matches(term: str, words: set[str]) -> bool:
 
 
 def topic_terms(
-    question: str, context_texts: Sequence[str], names: Iterable[str] = ()
+    question: str,
+    context_texts: Sequence[str],
+    names: Iterable[str] = (),
+    *,
+    drop_common: bool = True,
 ) -> tuple[str, ...]:
     """Términos de la pregunta que pueden indicar su tema.
 
@@ -148,7 +152,7 @@ def topic_terms(
             or word in terms
         ):
             continue
-        if words_per_item:
+        if drop_common and words_per_item:
             share = sum(_matches(word, w) for w in words_per_item) / len(words_per_item)
             if share >= _COMMON_SHARE and len(words_per_item) > 1:
                 continue
@@ -156,18 +160,23 @@ def topic_terms(
     return tuple(terms)
 
 
-def off_topic(question: str, context: BuiltContext) -> bool:
+def off_topic(question: str, context: BuiltContext, *, drop_common: bool = True) -> bool:
     """Ningún pasaje del contexto comparte un término de tema con la pregunta.
 
     Se usa solo con evidencia débil. Si la pregunta no deja ningún término de tema (todo
     son palabras comunes), no se decide nada: devuelve False.
+
+    ``drop_common=False`` (modo documental, A05.1): un término presente en la mayoría de los
+    pasajes **sí** cuenta como tema. Allí indica que el conjunto trata de eso (p. ej.
+    «lubrican» frente a pasajes de lubricación); los nombres del equipo y del documento ya se
+    excluyen por la procedencia. La generación de A04.1 conserva el comportamiento original.
     """
     texts = [item.content for item in context.items]
     names: list[str] = []
     for item in context.items:
         document = item.evidence.provenance.document
         names += [document.title, document.code, document.asset_code or ""]
-    terms = topic_terms(question, texts, names)
+    terms = topic_terms(question, texts, names, drop_common=drop_common)
     if not terms:
         return False
     words = set()

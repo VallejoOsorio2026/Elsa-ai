@@ -41,6 +41,7 @@ from elsa.api.errors import ApiError
 from elsa.api.v1.technical import resolve_asset
 from elsa.config import Settings
 from elsa.container import Container
+from elsa.core.answer_checks import missing_identifiers, off_topic
 from elsa.core.authorization import Scope
 from elsa.core.capability_outcomes import (
     UNBOUNDED_CLAIM_REFUSAL_MESSAGE,
@@ -49,7 +50,7 @@ from elsa.core.capability_outcomes import (
     UncomposableOutcomeError,
     interpret_inventory_lookup,
 )
-from elsa.core.context_builder import neutralise_fences
+from elsa.core.context_builder import build_context, neutralise_fences
 from elsa.core.coverage_policy import InventoryCoverageState
 from elsa.core.material_code import (
     EXPECTED_MATERIALS_CONTRACT_VERSION,
@@ -58,7 +59,7 @@ from elsa.core.material_code import (
 )
 from elsa.core.retrieval import Match, candidates_from, parse_query, search
 from elsa.logging import get_request_id
-from elsa.ports.evidence import EvidenceSet
+from elsa.ports.evidence import EvidenceSet, EvidenceStrength
 from elsa.ports.knowledge import (
     BomItemRecord,
     FailureModeRecord,
@@ -208,6 +209,11 @@ class DocumentsBlock(BaseModel):
     channels_queried: list[str] = Field(default_factory=list)
     evidence_strength: str = "none"
     """``sufficient`` · ``weak`` · ``none``. Señal cualitativa de la recuperación."""
+    filtered_reason: str | None = None
+    """Por qué se descartaron los pasajes recuperados (``status`` pasa a ``no_evidence``):
+    ``identifier_not_in_evidence`` (el código preguntado no aparece en ningún pasaje) u
+    ``off_topic_evidence`` (evidencia débil y ningún pasaje comparte un término de tema con la
+    pregunta). Son los controles deterministas de A04.1; ``None`` si no se descartó nada."""
 
 
 class DegradationBlock(BaseModel):
@@ -362,6 +368,10 @@ _DOCUMENTS_FOUND = (
 _DOCUMENTS_NONE = (
     "No encontré pasajes en la documentación publicada que tengas autorizada para esta pregunta."
 )
+_DOCUMENTS_NOT_PERTINENT = (
+    "Encontré pasajes cercanos, pero ninguno trata de lo que preguntas en la documentación "
+    "publicada que tienes autorizada."
+)
 _DOCUMENTS_UNAVAILABLE = (
     "La consulta a la documentación no está disponible ahora. El resto de la respuesta sí."
 )
@@ -406,11 +416,21 @@ async def _documents_for(
             ),
         )
     block = _documents_block(found)
+    filtered = _not_pertinent(question, found) if block.passages else None
+    if filtered is not None:
+        block = DocumentsBlock(
+            status="no_evidence",
+            message=_DOCUMENTS_NOT_PERTINENT,
+            channels_queried=block.channels_queried,
+            evidence_strength=block.evidence_strength,
+            filtered_reason=filtered,
+        )
     _logger.info(
         "document retrieval",
         extra={
             "request_id": request_id,
             "documents_status": block.status,
+            "filtered_reason": filtered,
             "passages": len(block.passages),
             "channels": block.channels_queried,
             "evidence_strength": block.evidence_strength,
@@ -418,6 +438,28 @@ async def _documents_for(
         },
     )
     return block, degradation
+
+
+def _not_pertinent(question: str, found: EvidenceSet) -> str | None:
+    """Controles de pertinencia de A04.1 sobre el conjunto recuperado, sin modelo.
+
+    - Si la pregunta nombra un identificador que **no aparece en ningún pasaje**, los pasajes son
+      de otro elemento (un código parecido no es el mismo): se descartan todos.
+    - Si la evidencia es **débil** y **ningún** pasaje comparte un término de tema con la pregunta,
+      son vecinos de otro tema (la búsqueda semántica siempre devuelve los más cercanos).
+
+    No descarta por ser ``weak`` ni pasaje a pasaje: basta un pasaje que trate el tema (también
+    por raíz común, p. ej. «engrasar»/«engrasadora») para conservar el conjunto. La evidencia
+    ``sufficient`` (coincidencia exacta o acuerdo entre canales) nunca pasa por el segundo filtro.
+    """
+    context = build_context(
+        found, budget_chars=_MAX_PASSAGES * _MAX_EXCERPT_CHARS * 20, max_items=_MAX_PASSAGES
+    )
+    if missing_identifiers(question, context):
+        return "identifier_not_in_evidence"
+    if found.strength is EvidenceStrength.WEAK and off_topic(question, context, drop_common=False):
+        return "off_topic_evidence"
+    return None
 
 
 def _documents_block(found: EvidenceSet) -> DocumentsBlock:

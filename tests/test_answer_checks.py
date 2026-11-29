@@ -182,3 +182,16 @@ async def test_a_correct_on_topic_answer_is_still_answered() -> None:
     )
     assert answer.status is AnswerStatus.ANSWERED
     assert answer.audit.llm_called is True
+
+
+def test_documental_mode_counts_a_term_shared_by_most_passages() -> None:
+    # A05.1: en el modo documental un término presente en casi todos los pasajes indica que el
+    # conjunto trata del tema. La generación (A04.1) mantiene el criterio original.
+    context = context_of(
+        "Los cojinetes se lubrican con grasa cada 300 horas.",
+        "Tabla de lubricacion: cojinete principal y cojinete auxiliar.",
+        "El exceso de grasa calienta el cojinete.",
+    )
+    question = "¿Con qué frecuencia se lubrican los cojinetes?"
+    assert not off_topic(question, context, drop_common=False)
+    assert off_topic("¿Qué voltaje lleva el tablero?", context, drop_common=False)

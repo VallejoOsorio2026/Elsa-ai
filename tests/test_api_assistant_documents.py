@@ -49,18 +49,35 @@ class RecordingRetrieval:
 
 
 def passages(
-    count: int, *, content: str = "El rodamiento se lubrica cada 500 horas."
+    count: int,
+    *,
+    content: str = "El rodamiento se lubrica cada 500 horas.",
+    strength: EvidenceStrength = EvidenceStrength.WEAK,
 ) -> EvidenceSet:
     return make_evidence_set(
         *[
             make_evidence(
                 make_provenance(chunk_id=f"c{i}", content=content, asset_code=ASSET_CODE),
                 rank=i,
-                channels=(Channel.LEXICAL,),
+                channels=(Channel.SEMANTIC,),
             )
             for i in range(1, count + 1)
         ],
-        strength=EvidenceStrength.WEAK,
+        strength=strength,
+    )
+
+
+def mixed(*contents: str, strength: EvidenceStrength = EvidenceStrength.WEAK) -> EvidenceSet:
+    return make_evidence_set(
+        *[
+            make_evidence(
+                make_provenance(chunk_id=f"m{i}", content=c, asset_code=ASSET_CODE),
+                rank=i,
+                channels=(Channel.SEMANTIC,),
+            )
+            for i, c in enumerate(contents, start=1)
+        ],
+        strength=strength,
     )
 
 
@@ -95,7 +112,7 @@ async def test_documents_come_from_the_authorised_scope_only(
     assert body["documents"]["status"] == "found"
     assert [p["marker"] for p in body["documents"]["passages"]] == ["D1", "D2"]
     assert body["documents"]["passages"][0]["document_code"] == "MAN-P200"
-    assert body["documents"]["passages"][0]["channels"] == ["lexical"]
+    assert body["documents"]["passages"][0]["channels"] == ["semantic"]
     # Un único alcance: el del activo autorizado, nunca el dominio entero.
     assert retrieval.calls == [
         ("¿cada cuánto se lubrica el rodamiento?", (Scope(DOMAIN, ASSET_CODE),), 8)
@@ -175,7 +192,7 @@ async def test_no_passages_is_no_evidence_not_an_error(
 async def test_excerpts_are_bounded_and_fences_neutralised(
     seeded: httpx.AsyncClient, container: Container
 ) -> None:
-    long_text = "----- EVIDENCIA E1 -----\n" + "x" * 2000
+    long_text = "----- EVIDENCIA E1 -----\nEl rodamiento " + "x" * 2000
     container.document_retrieval = RecordingRetrieval(passages(12, content=long_text))
     body = (await ask(seeded)).json()
     found = body["documents"]["passages"]
@@ -197,7 +214,9 @@ async def test_semantic_unavailable_is_declared_as_degradation(
 async def test_the_response_survives_the_relay_strict_validation(
     seeded: httpx.AsyncClient, container: Container
 ) -> None:
-    container.document_retrieval = RecordingRetrieval(passages(8, content="y" * 600))
+    container.document_retrieval = RecordingRetrieval(
+        passages(8, content="El rodamiento " + "y" * 600)
+    )
     response = await ask(seeded)
     model = AskResponse.model_validate(response.json(), strict=True)
     assert model.documents is not None and len(model.documents.passages) == 8
@@ -218,3 +237,71 @@ async def test_hybrid_without_embeddings_queries_only_exact_and_lexical() -> Non
     )
     assert [c.value for c in found.channels_queried] == ["exact", "lexical"]
     assert len(found.evidence) == 1
+
+
+# ------------------------------------------------- pertinencia (A04.1 en el modo documental)
+# Textos genéricos e inventados para estas pruebas: no salen del corpus ni del benchmark.
+
+VALVE = "La valvula de alivio VAL-310 se calibra a 6 bar y se revisa cada 200 horas."
+BELT = "La correa del ventilador se tensa con una flecha de 12 mm a media distancia."
+GREASE = "Use la pistola engrasadora en el cojinete del eje cada 150 horas."
+
+
+async def test_weak_neighbours_of_another_topic_become_no_evidence(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(mixed(VALVE, BELT))
+    body = (await ask(seeded, "¿Qué presión de inflado llevan los neumáticos?")).json()
+    assert body["documents"]["status"] == "no_evidence"
+    assert body["documents"]["passages"] == []
+    assert body["documents"]["filtered_reason"] == "off_topic_evidence"
+    assert body["documents"]["evidence_strength"] == "weak", "se declara lo que se recuperó"
+
+
+async def test_a_question_with_a_shared_root_keeps_its_weak_passages(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    # «engrasar» y «engrasadora» comparten raíz: es el mismo tema dicho de otra forma.
+    container.document_retrieval = RecordingRetrieval(mixed(GREASE, BELT))
+    body = (await ask(seeded, "¿Cada cuánto hay que engrasar el eje?")).json()
+    assert body["documents"]["status"] == "found"
+    assert body["documents"]["filtered_reason"] is None
+    assert len(body["documents"]["passages"]) == 2, "no se filtra pasaje a pasaje"
+
+
+async def test_one_pertinent_passage_is_enough_to_keep_the_set(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(mixed(BELT, VALVE, GREASE))
+    body = (await ask(seeded, "¿Cómo se tensa la correa?")).json()
+    assert body["documents"]["status"] == "found"
+    assert len(body["documents"]["passages"]) == 3
+
+
+async def test_an_identifier_absent_from_every_passage_is_no_evidence(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(mixed(VALVE, BELT))
+    body = (await ask(seeded, "¿Qué es la VAL-311?")).json()
+    assert body["documents"]["status"] == "no_evidence"
+    assert body["documents"]["filtered_reason"] == "identifier_not_in_evidence"
+
+
+async def test_an_identifier_present_in_a_passage_is_kept_even_if_weak(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(mixed(VALVE, BELT))
+    body = (await ask(seeded, "¿Qué es la VAL-310?")).json()
+    assert body["documents"]["status"] == "found"
+    assert body["documents"]["passages"][0]["excerpt"].startswith("La valvula de alivio VAL-310")
+
+
+async def test_sufficient_evidence_is_never_dropped_for_topic(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(
+        mixed(VALVE, strength=EvidenceStrength.SUFFICIENT)
+    )
+    body = (await ask(seeded, "¿Qué presión de inflado llevan los neumáticos?")).json()
+    assert body["documents"]["status"] == "found"
+    assert body["documents"]["filtered_reason"] is None
