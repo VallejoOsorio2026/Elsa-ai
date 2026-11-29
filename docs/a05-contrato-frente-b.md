@@ -1,0 +1,67 @@
+# Contrato de `assistant.ask` para el Frente B (A05.1, modo documental)
+
+> **Propietario:** A (backend). **Consumidor:** B (`web/`). Validar este contrato **antes** de mostrar el bloque
+> documental en la interfaz. Estado: **implementado en PC1 y probado contra TEST** (`claude/a05-assistant-rag`, sin
+> desplegar en Render).
+
+## 1. Endpoint (sin cambios)
+`POST /api/v1/assistant/{domain}/{asset}/ask`, con `Authorization: Bearer <JWT de Materiales>` y el cuerpo
+`{"question": "...", "attachments": []}`. La autorización se aplica **antes** de recuperar: sin permiso sobre el activo
+responde 403 (o 404) y no se recupera nada. El identificador de la petición viaja en la cabecera **`X-Request-ID`**.
+
+## 2. Campos existentes (sin cambios de significado)
+`asset`, `asset_name`, `domain`, `engine` (`"literal_search"`), `engine_label`, `is_generated`, `published`, `source`,
+`message`, `terms`, `codes`, `components`, `failure_modes`, `attachment_note` y `availability`. BOM, AMEF y Materiales
+funcionan igual que antes.
+
+## 3. Campos nuevos (todos opcionales; tipos JSON nativos)
+```text
+answer_mode: "documental"            # A05.1: siempre "documental". A05.2 podrá añadir "generativo_experimental".
+documents: null | {
+  status: "found" | "no_evidence" | "unavailable"
+  message: str                       # texto listo para mostrar
+  passages: [                        # 0..8, en orden de relevancia
+    { marker: "D1".."D8", document_code, document_title, version: int,
+      section: str|null, page_start: int|null, page_end: int|null,
+      excerpt: str (<= 600 caracteres, extracto LITERAL), channels: ["exact"|"lexical"|"semantic"] }
+  ]
+  channels_queried: ["exact"?, "lexical", "semantic"?]
+  evidence_strength: "sufficient" | "weak" | "none"
+}
+degradation: null | { reason: "semantic_unavailable" | "documents_unavailable", detail: str }
+```
+- `documents = null`: el nodo no tiene la recuperación documental configurada (por ejemplo, el backend en memoria).
+  No es un error.
+- Una respuesta típica pesa entre 4,5 y 5,3 KB, muy por debajo del límite de 256 KiB del relay.
+
+## 4. Reglas de presentación (obligatorias)
+1. **Los pasajes son extractos literales con su cita, no una respuesta redactada.** Hay que mostrarlos así, con
+   documento, versión, sección y páginas. `is_generated` sigue siendo `false`.
+2. **`evidence_strength = "weak"` → no concluyente.**
+   - Mostrar un aviso visible: «Pasajes relacionados; puede que no respondan exactamente a la pregunta».
+   - **Con el canal semántico, una pregunta sin respuesta en el corpus devuelve igualmente pasajes vecinos de otro
+     tema**, con estado `found` y fuerza `weak` (§6). La interfaz no debe presentarlos como respuesta.
+3. **`"sufficient"`:** hay coincidencia exacta (código) o acuerdo entre canales. Se pueden destacar.
+4. **`no_evidence`:** mostrar `documents.message`. No es un fallo.
+5. **`unavailable` o `degradation` presente:** mostrar el aviso de `detail` sin alarmar. BOM, AMEF y Materiales siguen
+   siendo válidos (regla 9).
+6. **Valores desconocidos** de `answer_mode`, `status`, `reason` o `channels`: mostrarlos tal cual, sin romper la vista.
+7. **Seguridad:** el `excerpt` llega con las vallas neutralizadas, pero **se inserta como texto, nunca como HTML**.
+8. **Tiempo de espera:** entre 3,3 y 3,7 s por consulta con el canal semántico (la primera, unos 7 s). Plazo
+   recomendado en la interfaz: **30 s**.
+
+## 5. Relay y Render
+El relay valida `AskResponse` en modo estricto y **descarta los campos que no conoce** (ADR 0033 §4). Hasta que Render se
+redespliegue con este modelo, el navegador remoto **no verá** `answer_mode`, `documents` ni `degradation`. Ese
+redespliegue no forma parte de A05.1.
+
+## 6. Evidencia (PC1, TEST, usuario de prueba, BGE-M3 residente)
+| Consulta | Estado / fuerza | Primer pasaje |
+|---|---|---|
+| ¿Cada cuánto hay que engrasar los rodamientos? | `found` / `weak` | D1: «2 Lubricación de rodamientos» (500 h y 750 h) ✔ |
+| ¿Cuál es el juego axial admisible? | `found` / `weak` | D1: «3.1 Medición» (0,05 a 0,12 mm) ✔ |
+| ¿Qué es el repuesto PRX-4471-B? | `found` / `sufficient` | D1: «7 Repuestos del conjunto» (exacto + léxico + semántico) ✔ |
+| ¿Presión de inflado de los neumáticos? (no está en el corpus) | `found` / **`weak`** | D1: «4 Par de apriete»: **de otro tema** ⚠ |
+| Activo `tampella` sin permiso | HTTP 403 | — ✔ |
+
+Ningún pasaje de la versión 2 pendiente. Todas las respuestas superan la validación estricta del relay.

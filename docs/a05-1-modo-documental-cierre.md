@@ -130,8 +130,52 @@ Ninguna.
 | BOM, AMEF y Materiales | Sin cambios (pruebas existentes en verde) |
 | Render y el relay | Sin desplegar. El relay descartará los campos nuevos hasta el redespliegue (ADR 0033 §4) |
 
+## Adenda (2026-11-29): prueba funcional con BGE-M3 residente (A05.1-S) — SATISFACTORIA
+
+**Autorizada por Juan para la prueba funcional en PC1.** API real con `ELSA_ASSISTANT_SEMANTIC_ENABLED=true`
+**solo en ese proceso**. La configuración por defecto (canal semántico apagado) no cambia, Phi no se arrancó y el canal
+léxico no se tocó.
+
+- **Ejecución:** `run-batch.ps1 -Plan a05-1s`. Evidencia en `batch-20261129-092343` y `a05\run-20261129-092457`.
+  Intervención: el UUID, la autorización, una sola cuenta (el usuario de prueba) y cerrar Claude.
+
+**Resultados (HECHO MEDIDO):**
+```text
+API lista en 43.8 s; canal semantico: ready
+engrase: found fuerza=weak canales=lexical+semantic 6,89s top=D1 prensa-manual@v1 [2 Lubricacion de rodamientos] {semantic}
+juego-axial: found fuerza=weak canales=lexical+semantic 3,48s top=D1 prensa-manual@v1 [3.1 Medicion] {semantic}
+prx: found fuerza=sufficient canales=exact+lexical+semantic 3,69s top=D1 prensa-manual@v1 [7 Repuestos del conjunto] {exact+lexical+semantic}
+sin-evidencia: found fuerza=weak canales=lexical+semantic 3,34s top=D1 prensa-manual@v1 [4 Par de apriete] {semantic}
+sin-permiso: HTTP 403
+estabilidad: 12 consultas, 0 errores, p50 3,31s, max 3,64s, viva=True; API privada 3097 -> 3098 MB; RAM min 3418 MB; pagefile max 241 MB
+```
+
+**Pertinencia (revisión manual de los tres primeros pasajes):**
+- **Engrase:** D1 y D2 contienen 500 h y 750 h, y la grasa. Correcto.
+- **Juego axial:** D1 contiene «0,05 a 0,12 mm» y el instrumento; D2 y D3, la corrección relacionada. Correcto.
+- **PRX-4471-B:** D1 es la tabla de repuestos, encontrada por los tres canales. Correcto.
+- **Sin evidencia: limitación.** La búsqueda semántica siempre devuelve vecinos, así que el estado es `found` con fuerza
+  `weak` y 8 pasajes de otro tema (pares de apriete). No se presenta como respuesta ni hay nada generado, pero la
+  interfaz tiene que mostrarlo como **no concluyente** (contrato §4.2).
+- Ningún pasaje de la v2. El 403 sin permiso es correcto.
+
+**Memoria (física frente a comprometida):**
+- La API con BGE-M3 tiene un conjunto de trabajo de 1915–1929 MB y una memoria comprometida de 3086–3098 MB.
+- La RAM disponible pasó de 5445 a 3418–3465 MB: unos **2,0 GB físicos** para la API con BGE-M3.
+- Sin crecimiento en 12 consultas (+1 MB) y sin crecimiento del pagefile.
+
+**Artefacto de la prueba (INFERENCIA):** los ficheros `q-*.response.json` muestran «NÂ·m». Es UTF-8 leído como
+Latin-1 por `Invoke-WebRequest` de PowerShell 5.1, que no ve `charset` en `application/json`. Un navegador decodifica
+JSON como UTF-8. Hay que comprobarlo en la interfaz (B).
+
+**Contrato para B:** [`a05-contrato-frente-b.md`](a05-contrato-frente-b.md).
+
 ## 20. Pendientes
-1. **Decidir cómo mejorar la recuperación en lenguaje natural** (siguiente bloque):
+1. **Recuperación en lenguaje natural:** resuelta con el canal semántico (adenda). Quedan dos decisiones:
+   - si se enciende por defecto en PC1. Exige más de 5 GB libres al arrancar, sin Claude;
+   - si se aplica a los pasajes documentales con evidencia `weak` el control de pertinencia de A04.1, `off_topic`, para
+     que la pregunta sin evidencia devuelva `no_evidence`. Es un cambio funcional y requiere autorización.
+2. **Opciones anteriores, que quedan como alternativa:**
    - **(a)** encender el canal semántico en PC1. Ya existe, pero exige más de 5 GB libres al arrancar y BGE-M3
      ocupa unos 2 GB;
    - **(b)** cambiar la semántica del canal léxico a OR con ranking. Es un cambio de recuperación y necesita un ADR.
