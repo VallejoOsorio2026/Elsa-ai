@@ -276,6 +276,25 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 120.0
     """Plazo de una generación. En PC1 una respuesta RAG tarda decenas de segundos."""
 
+    assistant_documents_timeout_seconds: float = 10.0
+    """Plazo de la recuperación documental de ``assistant.ask`` (A05.1).
+
+    Si vence, la respuesta sale igual con el BOM, el AMEF y Materiales, y el bloque
+    documental se declara ``unavailable``: la consulta documental nunca tumba las demás.
+    """
+
+    assistant_semantic_enabled: bool = False
+    """Canal semántico (BGE-M3) en ``assistant.ask``. **Apagado por defecto** (A05.0).
+
+    Encendido, el modelo se carga **una sola vez al arrancar** el proceso, nunca dentro
+    de una petición, y solo si la RAM disponible supera
+    ``assistant_semantic_min_free_mb``. Si no se puede, la recuperación sigue con los
+    canales exacto y léxico y lo declara.
+    """
+
+    assistant_semantic_min_free_mb: int = 5120
+    """RAM disponible mínima para cargar BGE-M3 al arrancar (mismo umbral que R1.C)."""
+
     llm_health_timeout_seconds: float = 5.0
     """Plazo del sondeo de salud. **Corto, y aparte del de generación.**
 
@@ -675,6 +694,13 @@ class Settings(BaseSettings):
             )
         if not math.isfinite(self.llm_timeout_seconds) or self.llm_timeout_seconds <= 0:
             raise ValueError("ELSA_LLM_TIMEOUT_SECONDS must be greater than zero")
+        if (
+            not math.isfinite(self.assistant_documents_timeout_seconds)
+            or self.assistant_documents_timeout_seconds <= 0
+        ):
+            raise ValueError("ELSA_ASSISTANT_DOCUMENTS_TIMEOUT_SECONDS must be greater than zero")
+        if self.assistant_semantic_min_free_mb < 0:
+            raise ValueError("ELSA_ASSISTANT_SEMANTIC_MIN_FREE_MB must not be negative")
         if (
             not math.isfinite(self.llm_health_timeout_seconds)
             or self.llm_health_timeout_seconds <= 0

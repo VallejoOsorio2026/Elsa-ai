@@ -26,11 +26,14 @@ from elsa.adapters.memory_contributions import InMemoryContributionsRepository
 from elsa.adapters.memory_knowledge import InMemoryKnowledgeRepository
 from elsa.adapters.memory_permissions import InMemoryPermissionsRepository
 from elsa.adapters.postgres_knowledge import PostgresKnowledgeRepository
+from elsa.adapters.postgres_lexical import PostgresLexicalSearch
 from elsa.adapters.postgres_permissions import PostgresPermissionsRepository
+from elsa.adapters.postgres_vectors import PostgresVectorStore
 from elsa.adapters.simulated_transcription import SimulatedTranscriptionAdapter
 from elsa.adapters.supabase_auth import SupabaseJwtAuthAdapter
 from elsa.adapters.supabase_materials import SupabaseMaterialsGateway
 from elsa.adapters.supabase_materials_identity import SupabaseMaterialsIdentityAdapter
+from elsa.adapters.system_memory import available_mb
 from elsa.config import (
     ArtifactStorageBackend,
     AuthProvider,
@@ -43,6 +46,8 @@ from elsa.ports.abuse import AbuseGuardPort, AbusePolicy
 from elsa.ports.artifact_storage import ArtifactStoragePort, ArtifactStorageUnavailableError
 from elsa.ports.auth import AuthPort, IdentityProviderUnavailableError
 from elsa.ports.contributions import ContributionsRepositoryPort
+from elsa.ports.embeddings import EmbeddingsPort
+from elsa.ports.evidence import EvidenceRetrievalPort
 from elsa.ports.knowledge import KnowledgeRepositoryPort, KnowledgeUnavailableError
 from elsa.ports.llm import LLMPort, LLMTimeoutError, LLMUnavailableError, ProbeableLLM
 from elsa.ports.materials import MaterialsPort
@@ -51,6 +56,7 @@ from elsa.ports.permissions import PermissionsRepositoryPort, PermissionsUnavail
 from elsa.ports.transcription import TranscriptionPort
 from elsa.relay.auth import NodeCredentialVerifier
 from elsa.relay.service import RelayPolicy, RelayService
+from elsa.services.hybrid_retrieval import HybridRetrievalService
 
 _logger = logging.getLogger("elsa.container")
 
@@ -109,6 +115,7 @@ class Container:
         contributions: ContributionsRepositoryPort | None = None,
         transcription: TranscriptionPort | None = None,
         llm: LLMPort | None = None,
+        document_retrieval: EvidenceRetrievalPort | None = None,
     ) -> None:
         self.settings = settings
         self._http: httpx.AsyncClient | None = None
@@ -208,6 +215,16 @@ class Container:
         # indisponibilidad.
         self.llm: LLMPort | None = llm if llm is not None else build_llm_adapter(settings)
 
+        # Recuperación documental de `assistant.ask` (A05.1). Se conecta en `start()` con el
+        # backend de PostgreSQL; un test la inyecta. `semantic_status` declara si el canal
+        # semántico está: "disabled" (por configuración), "ready" o "unavailable" (pedido y no
+        # se pudo: RAM, modelo inactivo o fallo al cargar). Nunca se carga en una petición.
+        self.document_retrieval: EvidenceRetrievalPort | None = document_retrieval
+        self.semantic_status: str = "disabled"
+        self.semantic_detail: str | None = None
+        self._postgres_lexical: PostgresLexicalSearch | None = None
+        self._postgres_vectors: PostgresVectorStore | None = None
+
         self.transcription_is_simulated: bool = isinstance(
             self.transcription, SimulatedTranscriptionAdapter
         )
@@ -226,8 +243,6 @@ class Container:
         """Abre los recursos que requieren un bucle de eventos."""
         settings = self.settings
         if settings.permissions_backend is not PermissionsBackend.POSTGRES:
-            return
-        if self.permissions is not None and self.knowledge is not None:
             return
         assert settings.database_url is not None  # noqa: S101 - garantizado por la configuración
 
@@ -249,10 +264,77 @@ class Container:
             self.knowledge = self._postgres_knowledge
             _logger.info("knowledge store connected")
 
+        if self.document_retrieval is None:
+            await self._start_document_retrieval(settings.database_url.get_secret_value())
+
+    async def _start_document_retrieval(self, dsn: str) -> None:
+        """Recuperación documental: exacta + léxica siempre; semántica solo si cabe (A05.1).
+
+        Un fallo aquí no impide arrancar: la API sirve BOM, AMEF y Materiales igual, y el
+        bloque documental se declara ``unavailable`` (regla 9).
+        """
+        settings = self.settings
+        try:
+            self._postgres_lexical = await PostgresLexicalSearch.connect(
+                dsn, min_size=1, max_size=2
+            )
+        except Exception:  # noqa: BLE001 - se declara, no se propaga
+            _logger.warning("document retrieval unavailable: lexical store did not connect")
+            return
+        embeddings = None
+        if settings.assistant_semantic_enabled:
+            embeddings = await self._start_semantic(dsn)
+        self.document_retrieval = HybridRetrievalService(
+            lexical=self._postgres_lexical,
+            vectors=self._postgres_vectors if embeddings is not None else None,
+            embeddings=embeddings,
+        )
+        _logger.info(
+            "document retrieval ready",
+            extra={"semantic_status": self.semantic_status},
+        )
+
+    async def _start_semantic(self, dsn: str) -> EmbeddingsPort | None:
+        """Carga BGE-M3 UNA vez, al arrancar, si la RAM y el modelo activo lo permiten."""
+        settings = self.settings
+        free = available_mb()
+        if free is None or free <= settings.assistant_semantic_min_free_mb:
+            self._semantic_unavailable(
+                f"memory_low: {free} MB available, more than "
+                f"{settings.assistant_semantic_min_free_mb} MB required"
+            )
+            return None
+        try:
+            self._postgres_vectors = await PostgresVectorStore.connect(dsn, min_size=1, max_size=2)
+            if await self._postgres_vectors.get_active_model() is None:
+                self._semantic_unavailable("no_active_model")
+                return None
+            # Import diferido: sentence-transformers es un extra opcional y pesado.
+            from elsa.tools.embeddings_admin import build_embeddings
+
+            embeddings = build_embeddings(settings)
+            await embeddings.embed_queries(["calentamiento del modelo al arrancar"])
+        except Exception as error:  # noqa: BLE001 - se declara, no se propaga
+            self._semantic_unavailable(f"load_failed: {type(error).__name__}")
+            return None
+        self.semantic_status = "ready"
+        return embeddings
+
+    def _semantic_unavailable(self, detail: str) -> None:
+        self.semantic_status = "unavailable"
+        self.semantic_detail = detail
+        _logger.warning("semantic channel unavailable", extra={"detail": detail})
+
     async def aclose(self) -> None:
         """Cierra los recursos abiertos por :meth:`start`."""
         if isinstance(self.llm, LlamaCppAdapter):
             await self.llm.aclose()
+        if self._postgres_lexical is not None:
+            await self._postgres_lexical.close()
+            self._postgres_lexical = None
+        if self._postgres_vectors is not None:
+            await self._postgres_vectors.close()
+            self._postgres_vectors = None
         if self._postgres_knowledge is not None:
             await self._postgres_knowledge.close()
             self._postgres_knowledge = None

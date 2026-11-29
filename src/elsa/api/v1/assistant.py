@@ -30,9 +30,10 @@ Los hechos del bloque salen del contrato de Materiales; nada aquí los redacta
 un modelo ni los completa.
 """
 
+import asyncio
 import logging
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel, Field
 
 from elsa.api.deps import bearer_token, get_container, get_knowledge, get_settings
@@ -40,6 +41,7 @@ from elsa.api.errors import ApiError
 from elsa.api.v1.technical import resolve_asset
 from elsa.config import Settings
 from elsa.container import Container
+from elsa.core.authorization import Scope
 from elsa.core.capability_outcomes import (
     UNBOUNDED_CLAIM_REFUSAL_MESSAGE,
     CapabilityCallStatus,
@@ -47,6 +49,7 @@ from elsa.core.capability_outcomes import (
     UncomposableOutcomeError,
     interpret_inventory_lookup,
 )
+from elsa.core.context_builder import neutralise_fences
 from elsa.core.coverage_policy import InventoryCoverageState
 from elsa.core.material_code import (
     EXPECTED_MATERIALS_CONTRACT_VERSION,
@@ -54,6 +57,8 @@ from elsa.core.material_code import (
     detect_exact_material_code,
 )
 from elsa.core.retrieval import Match, candidates_from, parse_query, search
+from elsa.logging import get_request_id
+from elsa.ports.evidence import EvidenceSet
 from elsa.ports.knowledge import (
     BomItemRecord,
     FailureModeRecord,
@@ -177,6 +182,42 @@ class AvailabilityBlock(BaseModel):
     scope_note: str | None = None
 
 
+class DocumentPassage(BaseModel):
+    """Un pasaje publicado, con su procedencia. El texto es un extracto, no una redacción."""
+
+    marker: str
+    document_code: str
+    document_title: str
+    version: int
+    section: str | None = None
+    page_start: int | None = None
+    page_end: int | None = None
+    excerpt: str
+    """Hasta ``_MAX_EXCERPT_CHARS`` caracteres del fragmento, con las vallas neutralizadas."""
+    channels: list[str] = Field(default_factory=list)
+    """Canales que lo encontraron: ``exact``, ``lexical``, ``semantic``."""
+
+
+class DocumentsBlock(BaseModel):
+    """Lo que la documentación publicada dice, sin intervención de un modelo."""
+
+    status: str
+    """``found`` · ``no_evidence`` · ``unavailable``."""
+    message: str
+    passages: list[DocumentPassage] = Field(default_factory=list)
+    channels_queried: list[str] = Field(default_factory=list)
+    evidence_strength: str = "none"
+    """``sufficient`` · ``weak`` · ``none``. Señal cualitativa de la recuperación."""
+
+
+class DegradationBlock(BaseModel):
+    """Una capacidad que se pidió y no estuvo disponible. La respuesta sale igual."""
+
+    reason: str
+    """``semantic_unavailable`` · ``documents_unavailable``."""
+    detail: str
+
+
 class AskResponse(BaseModel):
     """Respuesta del piloto: siempre dice cómo se construyó."""
 
@@ -199,6 +240,19 @@ class AskResponse(BaseModel):
     attachment_note: str | None = None
     availability: AvailabilityBlock | None = None
     """Solo cuando la pregunta trae un código exacto. Aditivo: nunca altera el BOM."""
+
+    # --- A05.1: modo documental. Todo opcional y de tipos JSON nativos (ADR 0033 §4). ---
+    answer_mode: str = "documental"
+    """``documental``: pasajes publicados y citados, sin modelo. (A05.2 añadirá el modo
+    generativo experimental; ninguna respuesta de este bloque la redacta un modelo.)"""
+    documents: DocumentsBlock | None = None
+    """Pasajes de la documentación publicada y autorizada. Aditivo: nunca altera el BOM,
+    el AMEF ni la disponibilidad de Materiales."""
+    degradation: DegradationBlock | None = None
+    """Qué faltó y por qué, cuando una capacidad pedida no estuvo (regla 9). No es un error.
+
+    El identificador de la petición viaja en la cabecera ``X-Request-ID`` y en los logs, no
+    en el cuerpo: así la respuesta por el relay sigue siendo idéntica a la local (ADR 0033)."""
 
 
 def _validate_attachments(
@@ -299,6 +353,103 @@ def _build_message(
     )
 
 
+_MAX_PASSAGES = 8
+_MAX_EXCERPT_CHARS = 600
+_DOCUMENTS_FOUND = (
+    "Pasajes de la documentación publicada que coinciden con tu pregunta. Son extractos "
+    "literales con su cita: no los redacta ningún modelo."
+)
+_DOCUMENTS_NONE = (
+    "No encontré pasajes en la documentación publicada que tengas autorizada para esta pregunta."
+)
+_DOCUMENTS_UNAVAILABLE = (
+    "La consulta a la documentación no está disponible ahora. El resto de la respuesta sí."
+)
+
+
+async def _documents_for(
+    question: str,
+    scope: Scope,
+    container: Container,
+    settings: Settings,
+    request_id: str | None,
+) -> tuple[DocumentsBlock | None, DegradationBlock | None]:
+    """Bloque documental, o su ausencia declarada. Nunca lanza (regla 9).
+
+    Sin recuperación configurada (p. ej. backend en memoria) no hay bloque. Con ella, un fallo
+    o un plazo vencido se declara ``unavailable`` y el resto de la respuesta sale igual.
+    """
+    retrieval = container.document_retrieval
+    if retrieval is None:
+        return None, None
+    degradation: DegradationBlock | None = None
+    if container.semantic_status == "unavailable":
+        degradation = DegradationBlock(
+            reason="semantic_unavailable",
+            detail="Búsqueda semántica no disponible en este nodo: se buscó por coincidencia "
+            "exacta y léxica.",
+        )
+    try:
+        async with asyncio.timeout(settings.assistant_documents_timeout_seconds):
+            found = await retrieval.search(query=question, scopes=[scope], limit=_MAX_PASSAGES)
+    except Exception as error:  # noqa: BLE001 - se declara, no se propaga
+        _logger.warning(
+            "document retrieval failed",
+            extra={"request_id": request_id, "error_type": type(error).__name__},
+        )
+        return (
+            DocumentsBlock(status="unavailable", message=_DOCUMENTS_UNAVAILABLE),
+            degradation
+            or DegradationBlock(
+                reason="documents_unavailable",
+                detail="La documentación no respondió a tiempo o no está accesible.",
+            ),
+        )
+    block = _documents_block(found)
+    _logger.info(
+        "document retrieval",
+        extra={
+            "request_id": request_id,
+            "documents_status": block.status,
+            "passages": len(block.passages),
+            "channels": block.channels_queried,
+            "evidence_strength": block.evidence_strength,
+            "chunk_ids": [e.provenance.chunk.id for e in found.evidence[:_MAX_PASSAGES]],
+        },
+    )
+    return block, degradation
+
+
+def _documents_block(found: EvidenceSet) -> DocumentsBlock:
+    passages: list[DocumentPassage] = []
+    for index, item in enumerate(found.evidence[:_MAX_PASSAGES], start=1):
+        provenance = item.provenance
+        section = provenance.section
+        label: str | None = None
+        if section is not None:
+            label = f"{section.number_label or ''} {section.title}".strip() or None
+        passages.append(
+            DocumentPassage(
+                marker=f"D{index}",
+                document_code=provenance.document.code,
+                document_title=provenance.document.title,
+                version=provenance.version.version_number,
+                section=label,
+                page_start=provenance.chunk.page_start,
+                page_end=provenance.chunk.page_end,
+                excerpt=neutralise_fences(provenance.chunk.content)[:_MAX_EXCERPT_CHARS],
+                channels=sorted({hit.channel.value for hit in item.hits}),
+            )
+        )
+    return DocumentsBlock(
+        status="found" if passages else "no_evidence",
+        message=_DOCUMENTS_FOUND if passages else _DOCUMENTS_NONE,
+        passages=passages,
+        channels_queried=[channel.value for channel in found.channels_queried],
+        evidence_strength=found.strength.value,
+    )
+
+
 def get_materials(
     token: str = Depends(bearer_token),
     container: Container = Depends(get_container),
@@ -313,14 +464,27 @@ def get_materials(
 
 @router.post("/ask", response_model=AskResponse)
 async def ask(
+    request: Request,
     payload: AskRequest,
     asset_record: TechnicalAssetRecord = Depends(resolve_asset),
     knowledge: KnowledgeRepositoryPort = Depends(get_knowledge),
     settings: Settings = Depends(get_settings),
     materials: MaterialsPort = Depends(get_materials),
+    container: Container = Depends(get_container),
 ) -> AskResponse:
-    """Busca la pregunta en el BOM publicado y, si trae un código exacto, en Materiales."""
+    """Busca la pregunta en el BOM publicado, en la documentación publicada y, si trae un
+    código exacto, en Materiales. Ningún texto de esta respuesta lo redacta un modelo."""
     response = await _answer_from_published_knowledge(payload, asset_record, knowledge, settings)
+    request_id = get_request_id(request)
+    # `resolve_asset` ya aplicó RequireScope: aquí solo se llega con permiso sobre el activo,
+    # y la recuperación recibe ese único alcance (regla 3).
+    response.documents, response.degradation = await _documents_for(
+        payload.question,
+        Scope(domain=asset_record.domain, equipment=asset_record.code),
+        container,
+        settings,
+        request_id,
+    )
     detection = detect_exact_material_code(payload.question)
     if detection.kind is CodeDetectionKind.NOT_APPLICABLE:
         return response

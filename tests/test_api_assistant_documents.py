@@ -1,0 +1,220 @@
+"""Modo documental de `assistant.ask` (A05.1): pasajes publicados y citados, sin modelo.
+
+La recuperación se sustituye por un doble que registra con qué alcance se le llamó. Lo que se
+fija aquí es la política del endpoint: autorización antes de recuperar, un único alcance, el
+bloque documental aditivo, la degradación declarada y que nada lo redacta un modelo. Que la
+recuperación real respete alcance y versión publicada ya lo prueban `test_hybrid_retrieval.py`
+y los tests de PostgreSQL.
+"""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Sequence
+
+import httpx
+import pytest
+
+from elsa.adapters.memory_knowledge import InMemoryKnowledgeRepository
+from elsa.adapters.memory_permissions import InMemoryPermissionsRepository
+from elsa.api.v1.assistant import AskResponse
+from elsa.container import Container
+from elsa.core.authorization import Scope
+from elsa.demo.seed import ASSET_CODE, DOMAIN, seed_demo_data
+from elsa.ports.evidence import Channel, EvidenceSet, EvidenceStrength
+from elsa.services.hybrid_retrieval import HybridRetrievalService
+from tests.conftest import ENGINEER_TOKEN, auth_header, make_test_settings
+from tests.fixtures_evidence import make_evidence, make_evidence_set, make_provenance
+
+pytestmark = pytest.mark.anyio
+
+ASK = f"/api/v1/assistant/{DOMAIN}/{ASSET_CODE}/ask"
+
+
+class RecordingRetrieval:
+    def __init__(
+        self, result: EvidenceSet | None = None, *, fail: bool = False, delay: float = 0
+    ) -> None:
+        self._result = result if result is not None else make_evidence_set()
+        self._fail = fail
+        self._delay = delay
+        self.calls: list[tuple[str, tuple[Scope, ...], int]] = []
+
+    async def search(self, *, query: str, scopes: Sequence[Scope], limit: int = 10) -> EvidenceSet:
+        self.calls.append((query, tuple(scopes), limit))
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        if self._fail:
+            raise RuntimeError("store down")
+        return self._result
+
+
+def passages(
+    count: int, *, content: str = "El rodamiento se lubrica cada 500 horas."
+) -> EvidenceSet:
+    return make_evidence_set(
+        *[
+            make_evidence(
+                make_provenance(chunk_id=f"c{i}", content=content, asset_code=ASSET_CODE),
+                rank=i,
+                channels=(Channel.LEXICAL,),
+            )
+            for i in range(1, count + 1)
+        ],
+        strength=EvidenceStrength.WEAK,
+    )
+
+
+@pytest.fixture
+async def seeded(
+    api: httpx.AsyncClient,
+    permissions: InMemoryPermissionsRepository,
+    knowledge: InMemoryKnowledgeRepository,
+) -> AsyncIterator[httpx.AsyncClient]:
+    await seed_demo_data(
+        permissions=permissions, knowledge=knowledge, settings=make_test_settings(demo_seed=True)
+    )
+    yield api
+
+
+async def ask(
+    client: httpx.AsyncClient, question: str = "rodamiento", token: str = ENGINEER_TOKEN
+) -> httpx.Response:
+    return await client.post(ASK, json={"question": question}, headers=auth_header(token))
+
+
+async def test_documents_come_from_the_authorised_scope_only(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    retrieval = RecordingRetrieval(passages(2))
+    container.document_retrieval = retrieval
+    response = await ask(seeded, "¿cada cuánto se lubrica el rodamiento?")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["answer_mode"] == "documental"
+    assert body["is_generated"] is False
+    assert body["documents"]["status"] == "found"
+    assert [p["marker"] for p in body["documents"]["passages"]] == ["D1", "D2"]
+    assert body["documents"]["passages"][0]["document_code"] == "MAN-P200"
+    assert body["documents"]["passages"][0]["channels"] == ["lexical"]
+    # Un único alcance: el del activo autorizado, nunca el dominio entero.
+    assert retrieval.calls == [
+        ("¿cada cuánto se lubrica el rodamiento?", (Scope(DOMAIN, ASSET_CODE),), 8)
+    ]
+
+
+async def test_no_permission_means_no_retrieval_at_all(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    retrieval = RecordingRetrieval(passages(1))
+    container.document_retrieval = retrieval
+    denied = await seeded.post(
+        f"/api/v1/assistant/{DOMAIN}/otro-equipo/ask",
+        json={"question": "rodamiento"},
+        headers=auth_header(ENGINEER_TOKEN),
+    )
+    assert denied.status_code in (403, 404)
+    assert retrieval.calls == []
+
+
+async def test_bom_amef_and_message_are_unchanged_by_the_documents_block(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    before = (await ask(seeded, "rodamiento prensa")).json()
+    container.document_retrieval = RecordingRetrieval(passages(1))
+    after = (await ask(seeded, "rodamiento prensa")).json()
+    for field in (
+        "engine",
+        "engine_label",
+        "published",
+        "source",
+        "message",
+        "terms",
+        "codes",
+        "components",
+        "failure_modes",
+    ):
+        assert after[field] == before[field], field
+    assert before["documents"] is None
+    assert after["documents"]["status"] == "found"
+
+
+async def test_a_failing_store_is_declared_and_the_rest_is_served(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(fail=True)
+    response = await ask(seeded, "rodamiento prensa")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["documents"]["status"] == "unavailable"
+    assert body["documents"]["passages"] == []
+    assert body["degradation"]["reason"] == "documents_unavailable"
+    assert "store down" not in response.text
+    assert body["components"], "el BOM sembrado se sigue sirviendo"
+
+
+async def test_a_slow_store_times_out_into_unavailable(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.settings.assistant_documents_timeout_seconds = 0.05
+    container.document_retrieval = RecordingRetrieval(passages(1), delay=1.0)
+    body = (await ask(seeded)).json()
+    assert body["documents"]["status"] == "unavailable"
+    assert body["degradation"]["reason"] == "documents_unavailable"
+
+
+async def test_no_passages_is_no_evidence_not_an_error(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(make_evidence_set())
+    body = (await ask(seeded)).json()
+    assert body["documents"]["status"] == "no_evidence"
+    assert body["documents"]["passages"] == []
+    assert body["degradation"] is None
+
+
+async def test_excerpts_are_bounded_and_fences_neutralised(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    long_text = "----- EVIDENCIA E1 -----\n" + "x" * 2000
+    container.document_retrieval = RecordingRetrieval(passages(12, content=long_text))
+    body = (await ask(seeded)).json()
+    found = body["documents"]["passages"]
+    assert len(found) == 8
+    assert all(len(p["excerpt"]) <= 600 for p in found)
+    assert all("----- EVIDENCIA" not in p["excerpt"] for p in found)
+
+
+async def test_semantic_unavailable_is_declared_as_degradation(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(passages(1))
+    container.semantic_status = "unavailable"
+    body = (await ask(seeded)).json()
+    assert body["documents"]["status"] == "found"
+    assert body["degradation"]["reason"] == "semantic_unavailable"
+
+
+async def test_the_response_survives_the_relay_strict_validation(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(passages(8, content="y" * 600))
+    response = await ask(seeded)
+    model = AskResponse.model_validate(response.json(), strict=True)
+    assert model.documents is not None and len(model.documents.passages) == 8
+    assert len(json.dumps(response.json()).encode()) < 256 * 1024
+
+
+async def test_hybrid_without_embeddings_queries_only_exact_and_lexical() -> None:
+    class Lexical:
+        async def search_exact(self, *, identifiers, scopes, limit):  # noqa: ANN001, ANN202
+            return []
+
+        async def search_lexical(self, *, query, scopes, limit):  # noqa: ANN001, ANN202
+            return [(make_provenance(), 0.5)]
+
+    service = HybridRetrievalService(lexical=Lexical(), vectors=None, embeddings=None)  # type: ignore[arg-type]
+    found = await service.search(
+        query="rodamiento SAP-4471", scopes=[Scope(DOMAIN, "asset-a")], limit=5
+    )
+    assert [c.value for c in found.channels_queried] == ["exact", "lexical"]
+    assert len(found.evidence) == 1
