@@ -15,6 +15,7 @@ from collections.abc import Callable
 import httpx
 
 from elsa.adapters.fake_auth import FakeAuthAdapter
+from elsa.adapters.fake_material_search import FakeMaterialTextSearch
 from elsa.adapters.fake_materials import FakeMaterialsFacade
 from elsa.adapters.fake_materials_identity import FakeMaterialsIdentityAdapter
 from elsa.adapters.jwks import JwksCache
@@ -41,6 +42,7 @@ from elsa.config import (
     PermissionsBackend,
     Settings,
 )
+from elsa.core.capability_outcomes import CapabilityCallStatus
 from elsa.core.health import DependencyReport, DependencyStatus
 from elsa.core.intensive_gate import IntensiveGate
 from elsa.ports.abuse import AbuseGuardPort, AbusePolicy
@@ -51,6 +53,7 @@ from elsa.ports.embeddings import EmbeddingsPort
 from elsa.ports.evidence import EvidenceRetrievalPort
 from elsa.ports.knowledge import KnowledgeRepositoryPort, KnowledgeUnavailableError
 from elsa.ports.llm import LLMPort, LLMTimeoutError, LLMUnavailableError, ProbeableLLM
+from elsa.ports.material_search import MaterialTextSearchPort
 from elsa.ports.materials import MaterialsPort
 from elsa.ports.materials_identity import MaterialsIdentityPort
 from elsa.ports.permissions import PermissionsRepositoryPort, PermissionsUnavailableError
@@ -181,6 +184,15 @@ class Container:
         else:
             self._materials_gateway = self._build_materials_gateway(settings, self._http)
             self.materials_inventory = self._materials_gateway.for_token
+
+        # Búsqueda por texto (ADR 0040): misma identidad del usuario y misma fachada real.
+        # Sin fachada real no hay búsqueda que simular: el fake declara UNAVAILABLE.
+        self.material_text_search: Callable[[str], MaterialTextSearchPort]
+        if self._materials_gateway is not None:
+            self.material_text_search = self._materials_gateway.for_token
+        else:
+            no_search = FakeMaterialTextSearch(call_status=CapabilityCallStatus.UNAVAILABLE)
+            self.material_text_search = lambda _token: no_search
 
         self.permissions: PermissionsRepositoryPort | None = permissions
         if self.permissions is None and settings.permissions_backend is PermissionsBackend.MEMORY:

@@ -32,6 +32,7 @@ un modelo ni los completa.
 
 import asyncio
 import logging
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel, Field
@@ -58,6 +59,13 @@ from elsa.core.material_code import (
     CodeDetectionKind,
     detect_exact_material_code,
 )
+from elsa.core.material_search_request import (
+    SEARCH_QUERY_MAX_CHARS,
+    SEARCH_QUERY_MIN_CHARS,
+    MaterialSearchDetection,
+    SearchRequestKind,
+    detect_material_search_request,
+)
 from elsa.core.retrieval import Match, candidates_from, parse_query, search
 from elsa.logging import get_request_id
 from elsa.ports.evidence import EvidenceSet, EvidenceStrength
@@ -67,7 +75,9 @@ from elsa.ports.knowledge import (
     KnowledgeRepositoryPort,
     TechnicalAssetRecord,
 )
+from elsa.ports.material_search import MaterialSearchRequest, MaterialTextSearchPort
 from elsa.ports.materials import (
+    DerivedValue,
     MaterialLookupRequest,
     MaterialsContractViolationError,
     MaterialsLookupResult,
@@ -226,6 +236,68 @@ class DegradationBlock(BaseModel):
     detail: str
 
 
+class SearchDerivedValue(BaseModel):
+    """Valor derivado por Materiales, con su regla. Las cifras viajan como texto decimal."""
+
+    value: str | bool
+    rule_reference: str
+    rule_verifiable: bool
+
+
+class MaterialCandidateEvidence(BaseModel):
+    """Una **sugerencia** de Materiales. No es un hecho y no está elegida (ADR 0040)."""
+
+    rank: int
+    code: str
+    descripcion: str | None = None
+    unidad: str | None = None
+    material_antiguo: str | None = None
+    match_kind: str
+    total_disponible: SearchDerivedValue
+    total_comprometido: SearchDerivedValue
+    dado_de_baja: SearchDerivedValue
+    location_count: int
+    requires_confirmation: str
+
+
+class SearchAbsenceEvidence(BaseModel):
+    reason: str
+    authoritative: bool
+    basis: str
+
+
+class SearchMetaEvidence(BaseModel):
+    query: str
+    applied_limit: int
+    has_more: bool
+    confidence_level: int
+    identification: str
+    absence: SearchAbsenceEvidence | None = None
+
+
+class SearchInventoryEvidence(BaseModel):
+    version_number: int
+    loaded_at: str
+    row_count: int
+    source_file_label: str | None = None
+
+
+class MaterialSearchBlock(BaseModel):
+    """Búsqueda de materiales por texto, solo ante «Buscar material:» (ADR 0040, C03 v1).
+
+    ``call_status``: ``OK`` · ``REJECTED`` · ``NO_ACTIVE_INVENTORY`` · ``UNAVAILABLE`` (de
+    Materiales) o ``NOT_SENT`` (ELSA no llamó: ``reason`` dice por qué). Ningún candidato se
+    elige automáticamente; la confirmación exige preguntar por el código exacto."""
+
+    call_status: str
+    message: str
+    reason: str | None = None
+    """Solo con ``NOT_SENT``: ``quantity_not_separable`` · ``invalid_length``."""
+    inventory: SearchInventoryEvidence | None = None
+    search: SearchMetaEvidence | None = None
+    candidates: list[MaterialCandidateEvidence] = Field(default_factory=list)
+
+
 class AskResponse(BaseModel):
     """Respuesta del piloto: siempre dice cómo se construyó."""
 
@@ -256,6 +328,8 @@ class AskResponse(BaseModel):
     documents: DocumentsBlock | None = None
     """Pasajes de la documentación publicada y autorizada. Aditivo: nunca altera el BOM,
     el AMEF ni la disponibilidad de Materiales."""
+    material_search: MaterialSearchBlock | None = None
+    """Solo ante «Buscar material:». Sugerencias de Materiales, nunca hechos (ADR 0040)."""
     degradation: DegradationBlock | None = None
     """Qué faltó y por qué, cuando una capacidad pedida no estuvo (regla 9). No es un error.
 
@@ -569,6 +643,128 @@ def get_materials(
     return container.materials_inventory(token)
 
 
+def get_material_search(
+    token: str = Depends(bearer_token),
+    container: Container = Depends(get_container),
+) -> MaterialTextSearchPort:
+    """Búsqueda por texto atada al token **de esta petición** (ADR 0040)."""
+    return container.material_text_search(token)
+
+
+# ----------------------------------------------------------------------
+# Búsqueda de materiales por texto (ADR 0040)
+# ----------------------------------------------------------------------
+
+_SEARCH_NOT_SENT = {
+    SearchRequestKind.QUANTITY_NOT_SEPARABLE: (
+        "Parece que tu búsqueda incluye una cantidad. Escríbela sin cantidad, solo con la "
+        "descripción del material (por ejemplo «Buscar material: rodamiento 6205 SKF»). "
+        "No envié nada a Materiales."
+    ),
+    SearchRequestKind.INVALID_LENGTH: (
+        f"El texto a buscar debe tener entre {SEARCH_QUERY_MIN_CHARS} y "
+        f"{SEARCH_QUERY_MAX_CHARS} caracteres. No envié nada a Materiales."
+    ),
+}
+_SEARCH_MESSAGES = {
+    CapabilityCallStatus.OK: (
+        "Materiales devolvió coincidencias por texto. Son sugerencias, no una identificación: "
+        "confirma el material preguntando por su código exacto."
+    ),
+    CapabilityCallStatus.REJECTED: (
+        "Materiales rechazó la búsqueda con tu sesión. No es una ausencia de información."
+    ),
+    CapabilityCallStatus.NO_ACTIVE_INVENTORY: (
+        "Materiales no tiene ahora una versión de inventario utilizable."
+    ),
+    CapabilityCallStatus.UNAVAILABLE: (
+        "La búsqueda de materiales por texto no está disponible en este momento. No es una "
+        "ausencia de información; la consulta por código exacto sigue disponible."
+    ),
+}
+_SEARCH_CONTRACT_ERROR = (
+    "La respuesta de Materiales a la búsqueda no cumple el contrato acordado, así que no la "
+    "muestro."
+)
+
+
+def _derived_evidence(value: DerivedValue[Any]) -> SearchDerivedValue:
+    raw = value.value
+    return SearchDerivedValue(
+        value=raw if isinstance(raw, bool) else str(raw),
+        rule_reference=value.rule_reference,
+        rule_verifiable=value.rule_verifiable,
+    )
+
+
+async def _material_search(
+    detection: MaterialSearchDetection, port: MaterialTextSearchPort
+) -> MaterialSearchBlock:
+    if detection.kind is not SearchRequestKind.QUERY or detection.query is None:
+        return MaterialSearchBlock(
+            call_status="NOT_SENT",
+            message=_SEARCH_NOT_SENT[detection.kind],
+            reason=detection.kind.value,
+        )
+    request = MaterialSearchRequest(
+        contract_version=EXPECTED_MATERIALS_CONTRACT_VERSION, query=detection.query
+    )
+    try:
+        result = await port.search_materials_by_text(request)
+    except MaterialsContractViolationError:
+        _logger.warning("materials text search rejected", extra={"category": "contract"})
+        return MaterialSearchBlock(call_status="UNAVAILABLE", message=_SEARCH_CONTRACT_ERROR)
+    block = MaterialSearchBlock(
+        call_status=result.call_status.value.upper(),
+        message=_SEARCH_MESSAGES.get(
+            result.call_status, _SEARCH_MESSAGES[CapabilityCallStatus.UNAVAILABLE]
+        ),
+    )
+    if result.call_status is not CapabilityCallStatus.OK or result.search is None:
+        return block
+    if result.inventory is not None:
+        block.inventory = SearchInventoryEvidence(
+            version_number=result.inventory.version_number,
+            loaded_at=result.inventory.loaded_at.isoformat(),
+            row_count=result.inventory.row_count,
+            source_file_label=result.inventory.source_file_label,
+        )
+    meta = result.search
+    block.search = SearchMetaEvidence(
+        query=meta.query,
+        applied_limit=meta.applied_limit,
+        has_more=meta.has_more,
+        confidence_level=meta.confidence_level,
+        identification=meta.identification,
+        absence=(
+            None
+            if meta.absence is None
+            else SearchAbsenceEvidence(
+                reason=meta.absence.reason,
+                authoritative=meta.absence.authoritative,
+                basis=meta.absence.basis,
+            )
+        ),
+    )
+    block.candidates = [
+        MaterialCandidateEvidence(
+            rank=c.rank,
+            code=c.code,
+            descripcion=c.descripcion,
+            unidad=c.unidad,
+            material_antiguo=c.material_antiguo,
+            match_kind=c.match_kind,
+            total_disponible=_derived_evidence(c.total_disponible),
+            total_comprometido=_derived_evidence(c.total_comprometido),
+            dado_de_baja=_derived_evidence(c.dado_de_baja),
+            location_count=c.location_count,
+            requires_confirmation=c.requires_confirmation,
+        )
+        for c in result.candidates
+    ]
+    return block
+
+
 @router.post("/ask", response_model=AskResponse)
 async def ask(
     request: Request,
@@ -577,6 +773,7 @@ async def ask(
     knowledge: KnowledgeRepositoryPort = Depends(get_knowledge),
     settings: Settings = Depends(get_settings),
     materials: MaterialsPort = Depends(get_materials),
+    material_search: MaterialTextSearchPort = Depends(get_material_search),
     container: Container = Depends(get_container),
 ) -> AskResponse:
     """Busca la pregunta en el BOM publicado, en la documentación publicada y, si trae un
@@ -592,6 +789,11 @@ async def ask(
         settings,
         request_id,
     )
+    # ADR 0040: solo ante una solicitud explícita («Buscar material:»). Aditivo: no toca el
+    # BOM, el AMEF, los documentos ni la consulta por código exacto, que sigue igual.
+    search_detection = detect_material_search_request(payload.question)
+    if search_detection.kind is not SearchRequestKind.NOT_REQUESTED:
+        response.material_search = await _material_search(search_detection, material_search)
     detection = detect_exact_material_code(payload.question)
     if detection.kind is CodeDetectionKind.NOT_APPLICABLE:
         return response

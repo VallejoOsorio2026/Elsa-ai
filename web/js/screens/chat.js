@@ -372,7 +372,8 @@ function buildMaterialCandidates(block) {
     return section;
   }
   if (block.call_status !== 'OK') {
-    section.append(el('p', { class: 'muted', text: `Estado de Materiales: ${block.call_status}` }));
+    // UNAVAILABLE y NOT_SENT (ELSA no llamó, p. ej. cantidad no separable) traen su mensaje.
+    section.append(el('p', { class: 'muted', text: block.message || `Estado de Materiales: ${block.call_status}` }));
     return section;
   }
 

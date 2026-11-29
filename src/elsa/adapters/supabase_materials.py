@@ -48,6 +48,14 @@ import httpx
 from elsa.core.capability_outcomes import CapabilityCallStatus, CapabilityOutcome
 from elsa.core.coverage_policy import InventoryCoverageState
 from elsa.core.material_code import EXPECTED_MATERIALS_CONTRACT_VERSION
+from elsa.ports.material_search import (
+    MATCH_KINDS,
+    MaterialCandidate,
+    MaterialSearchAbsence,
+    MaterialSearchMeta,
+    MaterialSearchRequest,
+    MaterialSearchResult,
+)
 from elsa.ports.materials import (
     AbsenceReason,
     ContractDescriptor,
@@ -76,6 +84,10 @@ EXPECTED_CONTRACT_VERSION = EXPECTED_MATERIALS_CONTRACT_VERSION
 _RPC_DESCRIPTOR = "elsa_v1_get_contract_descriptor"
 _RPC_STATUS = "elsa_v1_get_inventory_status"
 _RPC_LOOKUP = "elsa_v1_lookup_material_by_code"
+_RPC_SEARCH = "elsa_v1_search_materials_by_text"
+_SEARCH_OPERATION = "search_materials_by_text"
+"""Operación **opcional** (C03, ADR 0040): si el descriptor no la declara, la búsqueda
+responde ``UNAVAILABLE`` y el lookup sigue funcionando."""
 
 _REQUIRED_OPERATIONS = {
     "lookup_material_by_code": "/rest/v1/rpc/" + _RPC_LOOKUP,
@@ -125,7 +137,7 @@ class SupabaseMaterialsGateway:
     # Interno, usado por BoundMaterials
     # -----------------------------------------------------------------
 
-    async def _call(self, operation: str, body: dict[str, str], token: str) -> Any:
+    async def _call(self, operation: str, body: dict[str, Any], token: str) -> Any:
         """Una RPC. Devuelve el JSON ya decodificado o lanza :class:`_Unavailable`."""
         started = time.monotonic()
         try:
@@ -192,6 +204,18 @@ class SupabaseMaterialsGateway:
         _check_descriptor(descriptor)
         self._descriptor = _CachedDescriptor(descriptor, time.monotonic())
 
+    def _declares_text_search(self) -> bool:
+        """Si el descriptor ya validado declara la búsqueda por texto, activa y en su RPC."""
+        cached = self._descriptor
+        if cached is None:
+            return False
+        return any(
+            op.name == _SEARCH_OPERATION
+            and op.transport_binding == "/rest/v1/rpc/" + _RPC_SEARCH
+            and not op.deprecated
+            for op in cached.descriptor.operations
+        )
+
 
 class BoundMaterials:
     """Implementa :class:`MaterialsPort` para **una** petición y un token."""
@@ -246,6 +270,41 @@ class BoundMaterials:
             self.last_failure = exc.category
             return InventoryStatusResult(call_status=CapabilityCallStatus.UNAVAILABLE)
         return _guard(lambda: _parse_status(payload))
+
+    async def search_materials_by_text(
+        self, request: MaterialSearchRequest
+    ) -> MaterialSearchResult:
+        """Sugerencias por texto (ADR 0040). Con el JWT del usuario; sin ``service_role``.
+
+        Sin la operación en el descriptor, o ante un fallo técnico (incluido un 400 por
+        argumento inválido, que no se reintenta), responde ``UNAVAILABLE``: nunca una lista
+        vacía. El texto buscado no va a ningún log.
+        """
+        if request.contract_version != EXPECTED_CONTRACT_VERSION:
+            raise MaterialsContractViolationError("only contract version '1' is supported")
+        try:
+            await self._gateway._ensure_descriptor(self._token)
+            if not self._gateway._declares_text_search():
+                self.last_failure = "operation_not_declared"
+                return MaterialSearchResult(call_status=CapabilityCallStatus.UNAVAILABLE)
+            payload = await self._gateway._call(
+                _RPC_SEARCH,
+                {
+                    "p_contract_version": request.contract_version,
+                    "p_query": request.query,
+                    "p_limit": request.limit,
+                },
+                self._token,
+            )
+        except _Unavailable as exc:
+            self.last_failure = exc.category
+            return MaterialSearchResult(call_status=CapabilityCallStatus.UNAVAILABLE)
+        result = _guard(lambda: _parse_search(payload, request))
+        _logger.info(
+            "materials text search interpreted",
+            extra={"call_status": result.call_status.value, "candidates": len(result.candidates)},
+        )
+        return result
 
     async def get_contract_descriptor(self) -> ContractDescriptor:
         """El descriptor que declara la fuente. Un fallo técnico **no** se disfraza.
@@ -459,6 +518,82 @@ def _parse_lookup(payload: Any, sent_code: str) -> MaterialsLookupResult:
             read_at=_datetime(attribution["read_at"]),
             match_origin=match_origin,
         ),
+    )
+
+
+def _parse_candidate(raw: Any) -> MaterialCandidate:
+    data = _obj(raw)
+    match_kind = _str(data["match_kind"])
+    _require(match_kind in MATCH_KINDS, "unknown match kind")
+    _require(
+        data["requires_confirmation"] == "lookup_material_by_code",
+        "a candidate must require confirmation by code",
+    )
+    location_count = _int(data["location_count"])
+    _require(location_count >= 0, "negative location count")
+    return MaterialCandidate(
+        rank=_int(data["rank"]),
+        code=_str(data["code"]),
+        match_kind=match_kind,
+        total_disponible=_derived(data["total_disponible"], _decimal),
+        total_comprometido=_derived(data["total_comprometido"], _decimal),
+        dado_de_baja=_derived(data["dado_de_baja"], _bool),
+        location_count=location_count,
+        requires_confirmation="lookup_material_by_code",
+        descripcion=_opt_str(data.get("descripcion")),
+        unidad=_opt_str(data.get("unidad")),
+        material_antiguo=_opt_str(data.get("material_antiguo")),
+    )
+
+
+def _parse_search(payload: Any, request: MaterialSearchRequest) -> MaterialSearchResult:
+    body = _obj(payload)
+    status = _call_status(body)
+    if status is not CapabilityCallStatus.OK:
+        return MaterialSearchResult(call_status=status)
+
+    version = _check_version(body)
+    inventory = _parse_inventory(body["inventory"])
+    coverage = _parse_coverage(body["coverage"])
+    meta = _obj(body["search"])
+    # Eco del texto: si no coincide, la fuente respondió a otra pregunta.
+    _require(meta["query"] == request.query, "the echoed query differs from the sent one")
+    applied = _int(meta["applied_limit"])
+    _require(1 <= applied <= request.limit, "the applied limit exceeds the requested one")
+    raw_absence = meta.get("absence")
+    absence = None
+    if raw_absence is not None:
+        data = _obj(raw_absence)
+        absence = MaterialSearchAbsence(
+            reason=_str(data["reason"]),
+            authoritative=_bool(data["authoritative"]),
+            basis=_str(data["basis"]),
+        )
+    raw_candidates = body["candidates"]
+    _require(isinstance(raw_candidates, list), "expected a list of candidates")
+    candidates = tuple(_parse_candidate(item) for item in raw_candidates)
+    _require(len(candidates) <= applied, "more candidates than the applied limit")
+    _require(
+        [c.rank for c in candidates] == list(range(1, len(candidates) + 1)),
+        "candidate ranks must be 1..n in order",
+    )
+    _require(bool(candidates) or absence is not None, "an empty search must declare its absence")
+    identification = _str(meta["identification"])
+    _require(identification == "NOT_AUTHORITATIVE", "a text search never identifies")
+    return MaterialSearchResult(
+        call_status=status,
+        contract_version=version,
+        inventory=inventory,
+        coverage=coverage,
+        search=MaterialSearchMeta(
+            query=request.query,
+            applied_limit=applied,
+            has_more=_bool(meta["has_more"]),
+            confidence_level=_int(meta["confidence_level"]),
+            identification=identification,
+            absence=absence,
+        ),
+        candidates=candidates,
     )
 
 
