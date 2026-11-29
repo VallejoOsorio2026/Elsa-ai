@@ -88,12 +88,20 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ELSA\batch\run-batch
 - **ruff:** `All checks passed!`; 275 archivos ya formateados.
 - **mypy:** solo los avisos conocidos de `src\elsa\bench\runner.py` (`RUSAGE_SELF` y un `type: ignore`), anteriores a
   A05.
-- **Validación HTTP real:** **PENDIENTE**. En el momento del cierre había 1345 MB libres con Claude abierto, y BGE-M3
-  exige más de 5120 MB para cargar. Se ejecuta con el lote `a05-3`; los resultados se añaden en la adenda.
+- **Validación HTTP real: NO EJECUTADA.**
+  - **Decisión:** Juan decidió cerrar A05.3 sin ella.
+  - **Motivo:** en nueve intentos, PC1 (8 GB de RAM) no reunió memoria suficiente para cargar BGE-M3 con la API real.
+    Ninguno llegó a hacer consultas. El detalle está en §13.
+  - **Respaldo del cierre:** las pruebas deterministas de §6 y la validación HTTP del canal semántico de A05.1-S
+    (`run-20261129-092457`, SATISFACTORIA con 5445 MB libres).
+  - **Lo que queda sin acreditar por HTTP real:**
+    - el filtro documental de A05.1-P con BGE-M3 cargado;
+    - la respuesta `busy` ante dos consultas simultáneas.
 
 ## 9. Métricas
-Las de memoria y latencia salen del lote `a05-3` (adenda). Sin cambios de memoria por la compuerta: un objeto por
-proceso.
+- **Latencia bajo BGE-M3:** no hay medidas, porque la validación HTTP no se ejecutó (§8).
+- **Memoria disponible en PC1:** está en §13.
+- **Coste de la compuerta:** sin cambios de memoria; es un objeto por proceso.
 
 ## 10. Aportes de Claude Code
 Diseño e implementación de la compuerta, las pruebas, el contrato, este documento y el lote de validación.
@@ -102,8 +110,11 @@ Diseño e implementación de la compuerta, las pruebas, el contrato, este docume
 Ninguno.
 
 ## 12. Operaciones manuales y de PowerShell
-- **Juan:** lanzar el lote `a05-3` en una ventana independiente, iniciar sesión con el **usuario de prueba** (no el
-  administrador) y cerrar Claude para liberar RAM.
+- **Juan:**
+  - lanzar el lote `a05-3` en una ventana independiente;
+  - iniciar sesión con el **usuario de prueba** (no el administrador);
+  - cerrar Claude y otros programas para liberar RAM, y reiniciar PC1.
+  - Se repitió en los intentos de §13.
 - **Escrituras en TEST:** ninguna.
 
 ## 13. Incidentes
@@ -120,21 +131,44 @@ Ninguno.
    - **Corrección (solo en el script, umbrales sin cambios):** antes de arrancar la API se exige un colchón de 300 MB
      sobre los 5120 MB. Se espera hasta 120 s a que Windows libere la memoria de Claude; si no llega, se para con la
      lista de los mayores consumidores.
-4. **Segundo intento detenido: Claude seguía abierto** (`batch-20261129-145442`). Hubo inicio de sesión, pero el lote
-   esperó 30 min a que se cerrara Claude y se detuvo sin consultas ni escrituras.
-5. **Tercer intento detenido en el precheck** (`run-20261129-163835`, HECHO MEDIDO):
-   - **Memoria:** con Claude cerrado había 4972 MB libres; al empezar el paso, 5127 MB; en el precheck del script,
-     5028 MB, por debajo del umbral de 5120 MB.
-   - **Mayores consumidores:** svchost (938 MB, agregado), MsMpEng (412 MB) y SearchApp (217 MB).
-   - **Efecto:** el script se detuvo sin arrancar la API, sin consultas y sin escrituras. El umbral no se tocó.
-   - **INFERENCIA:** en la sesión actual de Windows, PC1 no llega al umbral de arranque más el colchón de la API
-     (unos 5420 MB). Para la validación HTTP hace falta un arranque limpio del equipo, o decidir cerrarla sin ella.
+4. **Un lanzamiento detenido en la identidad:** el UUID escrito no era el del administrador. El lote se detuvo antes
+   de iniciar sesión. Desde entonces la ventana rotula cada paso, indica la cuenta que toca y admite 3 intentos.
+5. **Intentos posteriores** (HECHO MEDIDO). En ninguno se arrancó BGE-M3, se hicieron consultas ni se escribió en TEST,
+   y el umbral no se tocó.
+
+   | Registro | Situación | RAM libre (MB) | Parada |
+   |---|---|---|---|
+   | `batch-20261129-145442` | Claude seguía abierto | — | 30 min de espera a que se cerrara Claude |
+   | `run-20261129-163835` | sin reiniciar | 5028 en el precheck | ≤ 5120 |
+   | `run-20261129-164251` | sin reiniciar | 5012 en el precheck | ≤ 5120 |
+   | `run-20261129-164540` | sin reiniciar | 5019 en el precheck | ≤ 5120 |
+   | `run-20261129-165754` | cierre de programas: 4960 → 5221 | 5104 en el precheck | ≤ 5120 |
+   | `run-20261129-170518` | reinicio + cierre: 5244 → 5288 | 5206 antes de la API; 5188 a los 120 s | < 5420 (NO CONCLUYENTE) |
+   | `run-20261129-171225` | reinicio + cierre: 5386 → 5477 | 5342 antes de la API; 5326 a los 120 s | < 5420 (NO CONCLUYENTE) |
+
+   - **Mayores consumidores con todo cerrado:** svchost (unos 940–1000 MB en conjunto), MsMpEng (260–410 MB), las
+     ventanas de PowerShell del propio lote (unos 300 MB), SearchApp, que se reabre sola, explorer y AMDRSServ.
+   - **Cierre de programas** (fuera del repositorio, en `run-batch.ps1`):
+     - lo activa `"free_memory": true` en el plan, a propuesta de Juan;
+     - se anuncia antes del `AUTORIZO` y cierra una lista cerrada de programas de usuario;
+     - nunca toca procesos del sistema ni de seguridad, ni OneDrive ni Claude;
+     - a los programas que pueden tener documentos solo les pide cerrar la ventana;
+     - no consiguió cerrar AMDRSServ ni el Administrador de tareas, que se ejecutan con permisos elevados.
+   - **INFERENCIA:**
+     - con 8 GB, PC1 deja libres unos 5,2–5,5 GB en el mejor caso, y BGE-M3 exige más de 5120 MB en el momento de
+       cargar, después de que la API haya arrancado;
+     - el margen depende de cada arranque de Windows, así que la validación es posible pero no repetible a voluntad.
+   - **Para quien la retome:**
+     - el colchón de 300 MB del script es conservador: lo medido en el primer intento fue 170 MB (5134 → 4965);
+     - el umbral de seguridad real es el de la API (5120 MB), que declara `memory_low` y no carga el modelo si no llega;
+     - un equipo con más RAM evita el problema.
 
 ## 14–17. Git, ramas, commits y PR
 - Rama `claude/a05-assistant-rag`.
 - Commits locales:
   - `14bd6d3` feat(assistant): admit one intensive operation at a time with memory margins (A05.3);
-  - y el de este documento.
+  - `8a1c249`, `efa7138` y `1c97bdb`: este documento y el registro de los intentos;
+  - y el commit final de este cierre.
 - Sin push ni PR.
 
 ## 18. Migraciones
@@ -146,7 +180,11 @@ Ninguna.
 - Permiso D1: sigue activo (`grant-demo.ps1 -Revoke` para revertirlo).
 
 ## 20. Pendientes
-1. Validación HTTP real (lote `a05-3`) y su adenda.
+1. **Validación HTTP real** (lote `a05-3`, listo y fijado al HEAD de este cierre), que hay que ejecutar en un equipo o
+   arranque con más de 5420 MB libres:
+   - el filtro de A05.1-P con BGE-M3 cargado;
+   - la respuesta `busy` ante dos consultas simultáneas.
+   El bloque se cierra sin ella por decisión de Juan.
 2. CI de la suite completa.
 3. El ADR de A05.4, que debe recoger la compuerta, los motivos de degradación y los estados del validador de A04.1.
 4. El redespliegue de Render, para que el relay transmita los campos nuevos. No está autorizado.
