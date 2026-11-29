@@ -120,6 +120,15 @@ Ninguno.
    - **Corrección (solo en el script, umbrales sin cambios):** antes de arrancar la API se exige un colchón de 300 MB
      sobre los 5120 MB. Se espera hasta 120 s a que Windows libere la memoria de Claude; si no llega, se para con la
      lista de los mayores consumidores.
+4. **Segundo intento detenido: Claude seguía abierto** (`batch-20261129-145442`). Hubo inicio de sesión, pero el lote
+   esperó 30 min a que se cerrara Claude y se detuvo sin consultas ni escrituras.
+5. **Tercer intento detenido en el precheck** (`run-20261129-163835`, HECHO MEDIDO):
+   - **Memoria:** con Claude cerrado había 4972 MB libres; al empezar el paso, 5127 MB; en el precheck del script,
+     5028 MB, por debajo del umbral de 5120 MB.
+   - **Mayores consumidores:** svchost (938 MB, agregado), MsMpEng (412 MB) y SearchApp (217 MB).
+   - **Efecto:** el script se detuvo sin arrancar la API, sin consultas y sin escrituras. El umbral no se tocó.
+   - **INFERENCIA:** en la sesión actual de Windows, PC1 no llega al umbral de arranque más el colchón de la API
+     (unos 5420 MB). Para la validación HTTP hace falta un arranque limpio del equipo, o decidir cerrarla sin ella.
 
 ## 14–17. Git, ramas, commits y PR
 - Rama `claude/a05-assistant-rag`.
