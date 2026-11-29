@@ -52,6 +52,7 @@ from elsa.core.capability_outcomes import (
 )
 from elsa.core.context_builder import build_context, neutralise_fences
 from elsa.core.coverage_policy import InventoryCoverageState
+from elsa.core.intensive_gate import GateOutcome
 from elsa.core.material_code import (
     EXPECTED_MATERIALS_CONTRACT_VERSION,
     CodeDetectionKind,
@@ -220,7 +221,8 @@ class DegradationBlock(BaseModel):
     """Una capacidad que se pidió y no estuvo disponible. La respuesta sale igual."""
 
     reason: str
-    """``semantic_unavailable`` · ``documents_unavailable``."""
+    """``semantic_unavailable`` · ``documents_unavailable`` · ``busy`` (otra operación
+    intensiva en curso) · ``memory_low`` (RAM por debajo del margen de operación)."""
     detail: str
 
 
@@ -399,22 +401,53 @@ async def _documents_for(
             detail="Búsqueda semántica no disponible en este nodo: se buscó por coincidencia "
             "exacta y léxica.",
         )
-    try:
-        async with asyncio.timeout(settings.assistant_documents_timeout_seconds):
-            found = await retrieval.search(query=question, scopes=[scope], limit=_MAX_PASSAGES)
-    except Exception as error:  # noqa: BLE001 - se declara, no se propaga
-        _logger.warning(
-            "document retrieval failed",
-            extra={"request_id": request_id, "error_type": type(error).__name__},
+    unavailable_documents = (
+        DocumentsBlock(status="unavailable", message=_DOCUMENTS_UNAVAILABLE),
+        degradation
+        or DegradationBlock(
+            reason="documents_unavailable",
+            detail="La documentación no respondió a tiempo o no está accesible.",
+        ),
+    )
+
+    async def search() -> EvidenceSet:
+        return await retrieval.search(query=question, scopes=[scope], limit=_MAX_PASSAGES)
+
+    if container.semantic_status == "ready":
+        # Con BGE-M3 la recuperación es una operación intensiva (A05.3): una a la vez, con
+        # margen de memoria; un plazo vencido no libera la compuerta.
+        gated = await container.intensive_gate.run(
+            "document_retrieval",
+            search,
+            timeout_seconds=settings.assistant_documents_timeout_seconds,
+            request_id=request_id,
         )
-        return (
-            DocumentsBlock(status="unavailable", message=_DOCUMENTS_UNAVAILABLE),
-            degradation
-            or DegradationBlock(
-                reason="documents_unavailable",
-                detail="La documentación no respondió a tiempo o no está accesible.",
-            ),
-        )
+        if gated.outcome is GateOutcome.BUSY:
+            return _busy_documents()
+        if gated.outcome is GateOutcome.MEMORY_LOW:
+            return _memory_low_documents()
+        if gated.outcome is not GateOutcome.OK or gated.value is None:
+            _logger.warning(
+                "document retrieval failed",
+                extra={
+                    "request_id": request_id,
+                    "outcome": gated.outcome.value,
+                    "error_type": gated.error_type,
+                },
+            )
+            return unavailable_documents
+        found = gated.value
+    else:
+        # Exacta + léxica: sin modelo, no ocupa la compuerta. Conserva su plazo de A05.1.
+        try:
+            async with asyncio.timeout(settings.assistant_documents_timeout_seconds):
+                found = await search()
+        except Exception as error:  # noqa: BLE001 - se declara, no se propaga
+            _logger.warning(
+                "document retrieval failed",
+                extra={"request_id": request_id, "error_type": type(error).__name__},
+            )
+            return unavailable_documents
     block = _documents_block(found)
     filtered = _not_pertinent(question, found) if block.passages else None
     if filtered is not None:
@@ -438,6 +471,38 @@ async def _documents_for(
         },
     )
     return block, degradation
+
+
+_DOCUMENTS_BUSY = (
+    "La consulta a la documentación está ocupada con otra pregunta. Vuelve a intentarlo en unos "
+    "segundos. El resto de la respuesta sí está."
+)
+_DOCUMENTS_MEMORY_LOW = (
+    "La consulta a la documentación no se hizo: el equipo tiene poca memoria libre ahora. El resto "
+    "de la respuesta sí está."
+)
+
+
+def _busy_documents() -> tuple[DocumentsBlock, DegradationBlock]:
+    return (
+        DocumentsBlock(status="unavailable", message=_DOCUMENTS_BUSY),
+        DegradationBlock(
+            reason="busy",
+            detail="Otra consulta intensiva está en curso en este nodo; solo se atiende una a la "
+            "vez. Inténtalo de nuevo en unos segundos.",
+        ),
+    )
+
+
+def _memory_low_documents() -> tuple[DocumentsBlock, DegradationBlock]:
+    return (
+        DocumentsBlock(status="unavailable", message=_DOCUMENTS_MEMORY_LOW),
+        DegradationBlock(
+            reason="memory_low",
+            detail="La memoria libre del nodo está por debajo del margen de operación: no se "
+            "consultó la documentación para no comprometer el equipo.",
+        ),
+    )
 
 
 def _not_pertinent(question: str, found: EvidenceSet) -> str | None:

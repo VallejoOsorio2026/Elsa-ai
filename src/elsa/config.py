@@ -295,6 +295,24 @@ class Settings(BaseSettings):
     assistant_semantic_min_free_mb: int = 5120
     """RAM disponible mínima para cargar BGE-M3 al arrancar (mismo umbral que R1.C)."""
 
+    assistant_operation_min_free_mb: int = 1024
+    """Margen de RAM **durante la operación** (A05.3), distinto del umbral de arranque.
+
+    El umbral de arranque (``assistant_semantic_min_free_mb``) decide si cabe *cargar* un
+    modelo. Este margen se comprueba antes de *cada* operación intensiva con el modelo ya
+    cargado (recuperación semántica y, desde A05.2, generación): si la RAM disponible está por
+    debajo, la operación no empieza y se declara ``memory_low``. Mismo límite que el criterio
+    de parada de A05.0 (detener por debajo de 1 GB). Debe ser mayor que cero.
+    """
+
+    assistant_generation_timeout_seconds: float = 45.0
+    """Plazo de la generación dentro de ``assistant.ask`` (A05.3, la usa A05.2).
+
+    Si vence, la respuesta sale igual con el bloque documental, el BOM, el AMEF y Materiales,
+    y la compuerta sigue ocupada hasta que la generación termine de verdad. Debe ser menor o
+    igual que ``llm_timeout_seconds``, que acota la petición HTTP al LLM.
+    """
+
     llm_health_timeout_seconds: float = 5.0
     """Plazo del sondeo de salud. **Corto, y aparte del de generación.**
 
@@ -701,6 +719,17 @@ class Settings(BaseSettings):
             raise ValueError("ELSA_ASSISTANT_DOCUMENTS_TIMEOUT_SECONDS must be greater than zero")
         if self.assistant_semantic_min_free_mb < 0:
             raise ValueError("ELSA_ASSISTANT_SEMANTIC_MIN_FREE_MB must not be negative")
+        if self.assistant_operation_min_free_mb <= 0:
+            raise ValueError("ELSA_ASSISTANT_OPERATION_MIN_FREE_MB must be greater than zero")
+        if (
+            not math.isfinite(self.assistant_generation_timeout_seconds)
+            or self.assistant_generation_timeout_seconds <= 0
+            or self.assistant_generation_timeout_seconds > self.llm_timeout_seconds
+        ):
+            raise ValueError(
+                "ELSA_ASSISTANT_GENERATION_TIMEOUT_SECONDS must be greater than zero and not "
+                "exceed ELSA_LLM_TIMEOUT_SECONDS"
+            )
         if (
             not math.isfinite(self.llm_health_timeout_seconds)
             or self.llm_health_timeout_seconds <= 0

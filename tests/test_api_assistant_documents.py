@@ -305,3 +305,93 @@ async def test_sufficient_evidence_is_never_dropped_for_topic(
     body = (await ask(seeded, "¿Qué presión de inflado llevan los neumáticos?")).json()
     assert body["documents"]["status"] == "found"
     assert body["documents"]["filtered_reason"] is None
+
+
+# ---------------------------------------------------------------- A05.3: compuerta intensiva
+
+
+class SlowRetrieval(RecordingRetrieval):
+    """Recuperación con BGE-M3 simulada: tarda hasta que el test la suelta."""
+
+    def __init__(self) -> None:
+        super().__init__(passages(1))
+        self.release = asyncio.Event()
+
+    async def search(self, *, query: str, scopes: Sequence[Scope], limit: int = 10) -> EvidenceSet:
+        self.calls.append((query, tuple(scopes), limit))
+        await self.release.wait()
+        return self._result
+
+
+async def test_a_concurrent_semantic_query_gets_busy_and_keeps_bom(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.semantic_status = "ready"
+    retrieval = SlowRetrieval()
+    container.document_retrieval = retrieval
+    first = asyncio.create_task(ask(seeded, "rodamiento prensa"))
+    for _ in range(100):
+        if retrieval.calls:
+            break
+        await asyncio.sleep(0.01)
+    second = await ask(seeded, "rodamiento prensa")
+    assert second.status_code == 200
+    body = second.json()
+    assert body["documents"]["status"] == "unavailable"
+    assert body["documents"]["passages"] == []
+    assert body["degradation"]["reason"] == "busy"
+    assert body["components"], "el BOM se sirve aunque la documentación esté ocupada"
+    assert len(retrieval.calls) == 1, "la segunda no llega a recuperar"
+    AskResponse.model_validate(body, strict=True)
+    retrieval.release.set()
+    assert (await first).json()["documents"]["status"] == "found"
+
+
+async def test_semantic_query_below_the_operating_margin_is_memory_low(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    from elsa.core.intensive_gate import IntensiveGate
+
+    container.semantic_status = "ready"
+    container.intensive_gate = IntensiveGate(free_mb=lambda: 512, min_free_mb=1024)
+    retrieval = RecordingRetrieval(passages(1))
+    container.document_retrieval = retrieval
+    body = (await ask(seeded, "rodamiento prensa")).json()
+    assert body["documents"]["status"] == "unavailable"
+    assert body["degradation"]["reason"] == "memory_low"
+    assert body["components"]
+    assert retrieval.calls == []
+
+
+async def test_a_semantic_timeout_answers_but_the_next_query_is_busy(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.semantic_status = "ready"
+    container.settings.assistant_documents_timeout_seconds = 0.05
+    retrieval = SlowRetrieval()
+    container.document_retrieval = retrieval
+    timed_out = (await ask(seeded, "rodamiento prensa")).json()
+    assert timed_out["documents"]["status"] == "unavailable"
+    assert timed_out["degradation"]["reason"] == "documents_unavailable"
+    assert container.intensive_gate.busy, "la recuperación vencida sigue en curso"
+    assert (await ask(seeded, "rodamiento prensa")).json()["degradation"]["reason"] == "busy"
+    retrieval.release.set()
+    for _ in range(100):
+        if not container.intensive_gate.busy:
+            break
+        await asyncio.sleep(0.01)
+    assert (await ask(seeded, "rodamiento prensa")).json()["documents"]["status"] == "found"
+
+
+async def test_lexical_only_retrieval_does_not_take_the_gate(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    from elsa.core.intensive_gate import IntensiveGate
+
+    # Sin modelo la recuperación no es intensiva: el margen de memoria no la frena.
+    container.semantic_status = "disabled"
+    container.intensive_gate = IntensiveGate(free_mb=lambda: 1, min_free_mb=1024)
+    container.document_retrieval = RecordingRetrieval(passages(1))
+    body = (await ask(seeded, "rodamiento prensa")).json()
+    assert body["documents"]["status"] == "found"
+    assert body["degradation"] is None

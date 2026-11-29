@@ -42,6 +42,7 @@ from elsa.config import (
     Settings,
 )
 from elsa.core.health import DependencyReport, DependencyStatus
+from elsa.core.intensive_gate import IntensiveGate
 from elsa.ports.abuse import AbuseGuardPort, AbusePolicy
 from elsa.ports.artifact_storage import ArtifactStoragePort, ArtifactStorageUnavailableError
 from elsa.ports.auth import AuthPort, IdentityProviderUnavailableError
@@ -221,6 +222,10 @@ class Container:
         # se pudo: RAM, modelo inactivo o fallo al cargar). Nunca se carga en una petición.
         self.document_retrieval: EvidenceRetrievalPort | None = document_retrieval
         self.semantic_status: str = "disabled"
+        # Una sola operación intensiva a la vez (A05.3): recuperación semántica y generación.
+        self.intensive_gate = IntensiveGate(
+            free_mb=available_mb, min_free_mb=settings.assistant_operation_min_free_mb
+        )
         self.semantic_detail: str | None = None
         self._postgres_lexical: PostgresLexicalSearch | None = None
         self._postgres_vectors: PostgresVectorStore | None = None
