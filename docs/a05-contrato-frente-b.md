@@ -78,10 +78,36 @@ degradation: null | { reason: "semantic_unavailable" | "documents_unavailable" |
 
 El plazo de generación (45 s) ya está configurado, pero solo se aplicará cuando exista el modo generativo (A05.2).
 
+## 4 ter. Búsqueda de materiales por texto: `material_search` (I01, ADR 0040)
+
+**Cuándo aparece:** solo si la pregunta empieza por `Buscar material:` (o `Buscar materiales:`). En cualquier otro
+caso el campo vale `null`. Es aditivo: BOM, AMEF, `documents` y `availability` no cambian.
+
+**Forma:** la de C03 v1, la misma que ya lee B03:
+
+| Campo | Contenido |
+|---|---|
+| `call_status` | `OK` · `REJECTED` · `NO_ACTIVE_INVENTORY` · `UNAVAILABLE`, o `NOT_SENT` si ELSA no llamó a Materiales |
+| `message` | Texto de ELSA para mostrar. Lo trae siempre, también con `UNAVAILABLE` y `NOT_SENT` |
+| `reason` | Solo con `NOT_SENT`: `quantity_not_separable` (se pide reformular sin cantidad) o `invalid_length` |
+| `inventory` | `version_number`, `loaded_at` (ISO 8601), `row_count`, `source_file_label`. Solo con `OK` |
+| `search` | `query`, `applied_limit`, `has_more`, `confidence_level` (orientativo), `identification` (siempre `NOT_AUTHORITATIVE`) y `absence` (`reason`, `authoritative`, `basis`) cuando no hay candidatos |
+| `candidates[]` | Cada uno: `rank`, `code` (cadena), `descripcion`, `unidad`, `material_antiguo`, `match_kind`, `total_disponible`, `total_comprometido` y `dado_de_baja`, estos tres como `{value, rule_reference, rule_verifiable}` (`value` de los totales es texto decimal), `location_count` y `requires_confirmation` (`lookup_material_by_code`) |
+
+**Reglas de presentación:**
+- Los candidatos son **sugerencias**: sin selección automática y sin reordenarlos.
+- La confirmación se hace preguntando por el código exacto.
+- `dado_de_baja` es una advertencia: no oculta el candidato.
+- Con un estado distinto de `OK`, se muestra `message`.
+
+**Estado real hoy:** la RPC 038 no está aplicada en el Supabase de Materiales. Con la fachada real, la respuesta será
+`UNAVAILABLE` hasta que C la aplique.
+
 ## 5. Relay y Render
 El relay valida `AskResponse` en modo estricto y **descarta los campos que no conoce** (ADR 0033 §4). Hasta que Render se
-redespliegue con este modelo, el navegador remoto **no verá** `answer_mode`, `documents` ni `degradation`. Ese
-redespliegue no forma parte de A05.1.
+redespliegue con este modelo, el navegador remoto **no verá** `answer_mode`, `documents`, `degradation` ni
+`material_search`. Ese redespliegue no forma parte de A05.1 ni de I01, y requiere autorización (R2 de
+`docs/i01-integracion-final.md`).
 
 ## 6. Evidencia (PC1, TEST, usuario de prueba, BGE-M3 residente)
 | Consulta | Estado / fuerza | Primer pasaje |

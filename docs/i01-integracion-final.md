@@ -38,7 +38,27 @@
 - **Conclusión: PASS.** `_check_descriptor` solo exige las operaciones que conoce, así que una entrada adicional es un
   cambio compatible (ADR 0021 §15.1).
 
-## 5. Objetivo 4: `material_search` en `assistant.ask` — BLOQUEADO POR DECISIÓN, sin código
+## 5. Objetivo 4: `material_search` en `assistant.ask` — IMPLEMENTADO (alcance mínimo, ADR 0040)
+
+**DECISIÓN TOMADA (Juan, 2026-11-29):** autoriza el ADR 0040 y la implementación mínima con estas condiciones:
+- se activa solo con el prefijo `Buscar material:`;
+- los números se conservan;
+- si no se puede separar la cantidad, se pide reformular;
+- se envía solo el texto y los parámetros del contrato, con el JWT del usuario;
+- no hay selección ni simulación de candidatos;
+- si la RPC no está, se declara `UNAVAILABLE`;
+- no se usa Phi;
+- BOM, AMEF y documentos se conservan.
+
+**Resultado (HECHO MEDIDO):**
+- `tests/test_material_search.py`: **38 passed**. Cubre el detector, el adaptador HTTP con descriptor sin la
+  operación, 400/404/500, `REJECTED`, sin candidatos y 6 violaciones de contrato, y `assistant.ask` con sugerencias,
+  sin prefijo, cantidad, `UNAVAILABLE`, sin permiso, código exacto y validación estricta del relay.
+- **Regresión dirigida:** contrato de Materiales, adaptador HTTP, asistente (base, documentos, disponibilidad,
+  relay, relay de extremo a extremo), contenedor y configuración: **305 passed**.
+- **Calidad:** ruff limpio; mypy solo con los avisos anteriores de `bench/runner.py`.
+
+El análisis previo a la autorización se conserva a continuación.
 
 ### 5.1 Inconsistencias (regla 19)
 1. **Decisión cerrada:**
@@ -103,7 +123,7 @@ En cada paso: salida real pegada, sin escrituras en TEST y con las sesiones cerr
 |---|---|---|---|---|
 | R1 | `git push` de `claude/i01-integracion` y PR a `main` | GitHub de ELSA | CI de la suite completa; base de R2 | Cerrar el PR |
 | R2 | Merge a `main`, que despliega `elsa-demo` en Render (`render.yaml`, `branch: main`) | Render | V2 y V3: el relay y la web nuevos | Revertir el merge y redesplegar |
-| R3 | Aplicar la migración 038 de Materiales, **desde el repositorio de Materiales y por el frente C** | Supabase de Materiales | V5 | Reversión estricta acreditada por C03 |
+| R3 | Aplicar la migración 038 de Materiales, **desde el repositorio de Materiales y por el frente C**. Sin ella, V5 muestra `UNAVAILABLE` | Supabase de Materiales | V5 con candidatos reales | Reversión estricta acreditada por C03 |
 | — | Migraciones de ELSA | Supabase ELSA | **Ninguna**: 7 en el repositorio y 7 en el remoto | — |
 | — | Permiso D1 | Supabase ELSA | Se conserva para V1–V3 | `grant-demo.ps1 -Revoke` tras la validación |
 
