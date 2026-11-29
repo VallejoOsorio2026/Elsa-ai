@@ -30,7 +30,7 @@ documents: null | {
   filtered_reason: null | "identifier_not_in_evidence" | "off_topic_evidence"
                                      # por qué se descartaron los pasajes (status pasa a "no_evidence")
 }
-degradation: null | { reason: "semantic_unavailable" | "documents_unavailable", detail: str }
+degradation: null | { reason: "semantic_unavailable" | "documents_unavailable" | "busy" | "memory_low", detail: str }
 ```
 - `documents = null`: el nodo no tiene la recuperación documental configurada (por ejemplo, el backend en memoria).
   No es un error.
@@ -53,10 +53,30 @@ degradation: null | { reason: "semantic_unavailable" | "documents_unavailable", 
 4. **`no_evidence`:** mostrar `documents.message`. No es un fallo.
 5. **`unavailable` o `degradation` presente:** mostrar el aviso de `detail` sin alarmar. BOM, AMEF y Materiales siguen
    siendo válidos (regla 9).
+   - **Desde A05.3**, con el canal semántico activo, el nodo atiende **una sola consulta intensiva a la vez y no tiene
+     cola**:
+     - `busy`: otra consulta estaba en curso. `documents.status = "unavailable"`, sin pasajes, y la respuesta es **HTTP
+       200** con BOM, AMEF y Materiales. La interfaz puede ofrecer «Reintentar» al cabo de unos segundos; **no debe
+       reintentar sola en bucle**.
+     - `memory_low`: la RAM libre del nodo estaba por debajo del margen de operación (1024 MB). Mismo tratamiento que
+       `busy`.
+     - Un plazo vencido (10 s) sigue llegando como `documents_unavailable`. Mientras la consulta vencida termina, las
+       siguientes pueden recibir `busy`.
+   - La búsqueda exacta y léxica sin modelo no pasa por esta compuerta.
 6. **Valores desconocidos** de `answer_mode`, `status`, `reason` o `channels`: mostrarlos tal cual, sin romper la vista.
 7. **Seguridad:** el `excerpt` llega con las vallas neutralizadas, pero **se inserta como texto, nunca como HTML**.
 8. **Tiempo de espera:** entre 3,3 y 3,7 s por consulta con el canal semántico (la primera, unos 7 s). Plazo
    recomendado en la interfaz: **30 s**.
+
+## 4 bis. Compuerta intensiva (A05.3)
+| Situación | HTTP | `documents.status` | `degradation.reason` |
+|---|---|---|---|
+| Consulta atendida | 200 | `found` / `no_evidence` | `null` |
+| Otra consulta intensiva en curso | 200 | `unavailable` | `busy` |
+| RAM por debajo del margen de operación | 200 | `unavailable` | `memory_low` |
+| Plazo de 10 s vencido | 200 | `unavailable` | `documents_unavailable` |
+
+El plazo de generación (45 s) ya está configurado, pero solo se aplicará cuando exista el modo generativo (A05.2).
 
 ## 5. Relay y Render
 El relay valida `AskResponse` en modo estricto y **descarta los campos que no conoce** (ADR 0033 §4). Hasta que Render se
