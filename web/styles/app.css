@@ -551,11 +551,57 @@
 .fmea-card p { margin-bottom: var(--elsa-espacio-1); }
 .fmea-head { display: flex; flex-wrap: wrap; gap: var(--elsa-espacio-2); align-items: center; justify-content: space-between; }
 
-/* --- Presentación reservada para B03 ----------------------------------
+/* --- Evidencia documental y candidatos (B03) ---------------------------
  *
- * Clases visuales sin uso todavía: ningún renderizador las aplica hasta que
- * A y C aprueben su contrato de respuesta. Solo fijan el aspecto de piezas
- * previsibles (fuentes, candidatos, abstención) con las capas existentes. */
+ * Pasajes del contrato A05 y candidatos del contrato C03. .msg-abstention
+ * sigue sin uso: la abstención llega hoy como documents.status
+ * "no_evidence", que se muestra con un aviso. */
+
+.msg-pending { display: flex; align-items: center; gap: var(--elsa-espacio-3); }
+
+.passage-head,
+.candidate-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--elsa-espacio-2);
+}
+
+/* Marca D1…D8 / #1…#n: forma, no solo color, para citar en voz alta. */
+.passage-marker {
+  flex: none;
+  min-width: 2.25rem;
+  text-align: center;
+  padding: 0 var(--elsa-espacio-2);
+  border: 1px solid var(--elsa-acento);
+  border-radius: var(--elsa-radio-sm);
+  color: var(--elsa-acento);
+  font-weight: 700;
+}
+
+.passage-cite { margin: var(--elsa-espacio-1) 0; }
+
+/* Extracto literal: borde de cita y texto tal cual, sin cursiva que lo
+ * haga parecer redactado. */
+.passage-excerpt {
+  margin: var(--elsa-espacio-2) 0;
+  padding: var(--elsa-espacio-2) var(--elsa-espacio-3);
+  border-left: 3px solid var(--elsa-borde);
+  color: var(--elsa-texto);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.candidate p { margin: 0; }
+.candidate-code { font-weight: 700; color: var(--elsa-texto-titulo); }
+
+.degradation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--elsa-espacio-3);
+  font-size: var(--elsa-texto-sm);
+}
 
 /* Abstención: ELSA declara que no tiene evidencia. Borde discontinuo y
  * etiqueta de texto; nunca solo color. */
