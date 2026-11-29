@@ -74,30 +74,37 @@ Dos consecuencias que condicionan todo el diseño de ELSA:
 > Estos valores son una propuesta de producto y requieren visto bueno de
 > PAPELSA antes de considerarse cerrados.
 
+Desde B02 la interfaz usa lienzo oscuro (§4), así que los estados pasan a
+variantes claras sobre superficies oscuras propias. Contraste medido con la
+fórmula WCAG 2.1.
+
 ```css
 :root {
-  --elsa-error:            #B3261E;
-  --elsa-error-surface:    #FDECEA;
-  --elsa-advertencia:      #8A5A00;
-  --elsa-advertencia-surface: #FFF6E5;
-  --elsa-exito:            #1B6B3A;
-  --elsa-exito-surface:    #E9F4EE;
-  --elsa-info:             var(--papelsa-petroleo);
-  --elsa-info-surface:     #E6F0F1;
+  --elsa-error:               #FFB4AB;
+  --elsa-error-surface:       #3D1714;
+  --elsa-advertencia:         #F2C46D;
+  --elsa-advertencia-surface: #33290A;
+  --elsa-exito:               #8FD6A6;
+  --elsa-exito-surface:       #0B3A24;
+  --elsa-info:                #8FD3DB;
+  --elsa-info-surface:        #00434A;
 }
 ```
 
-| Token | sobre `#FFFFFF` | sobre su propia superficie |
-|---|---|---|
-| `--elsa-error` | 6,54 ✓ | 5,72 ✓ |
-| `--elsa-advertencia` | 5,93 ✓ | 5,52 ✓ |
-| `--elsa-exito` | 6,54 ✓ | 5,81 ✓ |
-| `--elsa-info` | 6,41 ✓ | 5,52 ✓ |
+| Token | sobre su propia superficie | sobre lienzo `#012624` | sobre tarjeta `#003734` |
+|---|---|---|---|
+| `--elsa-error` | 9,29 ✓ | 9,49 ✓ | 7,75 ✓ |
+| `--elsa-advertencia` | 8,82 ✓ | 9,89 ✓ | — |
+| `--elsa-exito` | 7,50 ✓ | — | 7,73 ✓ |
+| `--elsa-info` | 6,58 ✓ | — | 7,84 ✓ |
+
+Valores claros anteriores (hasta B01, retirados): error `#B3261E`/`#FDECEA`,
+advertencia `#8A5A00`/`#FFF6E5`, éxito `#1B6B3A`/`#E9F4EE`, info petróleo/`#E6F0F1`.
 
 **El verde corporativo `#A9C23F` no significa «éxito».** Es el color de la
 identidad: si señalara estado, cada superficie de marca se leería como una
-confirmación. Por eso `--elsa-exito` es un verde distinto y más oscuro, elegido
-además para cumplir contraste de texto, cosa que `#A9C23F` no hace.
+confirmación. Por eso `--elsa-exito` es un verde distinto (`#8FD6A6`, más frío y
+pálido) que nunca se confunde con el acento.
 
 Ninguno de estos cuatro colores puede aparecer en el logotipo, ni el logotipo
 puede recolorearse con ellos.
@@ -107,24 +114,58 @@ puede recolorearse con ellos.
 Roles de interfaz resueltos con la paleta corporativa. Cambiar el rol no cambia
 la marca; cambia a qué token apunta.
 
+> **Lienzo oscuro: decisión de producto, no norma de marca.** El manual no
+> define modo oscuro (`PAPELSA_BRAND_GUIDE.md` §9.6). La propuesta nace en B01
+> (referencia de estilo externa de lienzo verde-azulado, adaptada, sin copiar
+> su marca) y la aprobó el operador al autorizar B02. Los colores PAPELSA no
+> cambian: el verde hace de acento y el petróleo, de burbuja del usuario. Sobre
+> fondo oscuro el logotipo usa su versión negativa oficial (manual, p. 17). Queda
+> pendiente el visto bueno de PAPELSA.
+
 ```css
 :root {
-  --elsa-texto:            var(--papelsa-gris-oscuro);   /* 12,63 sobre blanco */
-  --elsa-texto-secundario: var(--papelsa-gris-medio);    /*  5,17 sobre blanco */
-  --elsa-texto-inverso:    var(--papelsa-blanco);
-  --elsa-fondo:            var(--papelsa-blanco);
-  --elsa-superficie:       #F5F6F3;   /* gris cálido neutro, decisión de producto */
-  --elsa-borde:            var(--papelsa-gris-claro);
-  --elsa-acento:           var(--papelsa-petroleo);
-  --elsa-acento-grafico:   var(--papelsa-verde);         /* relleno, nunca texto */
-  --elsa-foco:             var(--papelsa-petroleo);
-  --elsa-foco-inverso:     var(--papelsa-blanco);        /* anillo sobre fondo oscuro */
+  color-scheme: dark;
+
+  /* Pila de superficies: la profundidad la da el tono, no la sombra. */
+  --elsa-superficie-hundida: #011D1C;   /* barra lateral, campos, evidencia */
+  --elsa-fondo:              #012624;   /* lienzo */
+  --elsa-superficie:         #003734;   /* tarjetas, mensajes, controles */
+  --elsa-superficie-alta:    #003734;   /* .card: misma capa */
+  --elsa-superficie-hover:   #0A4A46;   /* botón neutro y realce al pasar */
+
+  --elsa-texto:              #EDFFFE;
+  --elsa-texto-titulo:       var(--papelsa-blanco);
+  --elsa-texto-secundario:   #BBC7C6;
+  --elsa-texto-inverso:      #012624;   /* texto sobre verde */
+
+  --elsa-borde:              #5F8480;   /* límite de control */
+  --elsa-borde-suave:        #14514C;   /* separador decorativo */
+
+  --elsa-acento:             var(--papelsa-verde);
+  --elsa-acento-grafico:     var(--papelsa-verde);
+  --elsa-burbuja-usuario:    var(--papelsa-petroleo);
+  --elsa-foco:               var(--papelsa-verde);
+  --elsa-foco-inverso:       var(--papelsa-blanco);
 }
 ```
 
-`--elsa-foco` da 6,41 sobre blanco, muy por encima del mínimo de 3,0 exigido a un
-indicador de foco. Sobre superficies petróleo o gris oscuro se usa
-`--elsa-foco-inverso`, porque el anillo petróleo sobre petróleo es invisible (1,00).
+| Par | Contraste | Umbral | Uso |
+|---|---|---|---|
+| `#EDFFFE` sobre hundida / lienzo / tarjeta | 17,03 / 15,60 / 12,74 | 4,5 | texto |
+| `#EDFFFE` sobre `#0A4A46` | 9,77 | 4,5 | botón neutro |
+| `#BBC7C6` sobre hundida / lienzo / tarjeta | 10,13 / 9,28 / 7,58 | 4,5 | texto secundario |
+| `#A9C23F` sobre hundida / lienzo / tarjeta | 8,77 / 8,03 / 6,56 | 4,5 | enlaces, foco, acento |
+| `#012624` sobre `#A9C23F` | 8,03 | 4,5 | texto de botón primario |
+| `#FFFFFF` sobre `#006975` | 6,41 | 4,5 | burbuja del usuario |
+| `#5F8480` sobre hundida / lienzo / tarjeta | 4,27 / 3,91 / 3,19 | 3,0 | borde de control |
+| `#A9C23F` sobre `#006975` | 3,20 ✗ texto | — | por eso los enlaces en la burbuja heredan blanco |
+
+El verde `#A9C23F` vuelve a ser apto para texto **solo sobre fondo oscuro**;
+sobre blanco sigue prohibido (2,00). El anillo de foco verde supera 6,5 en las
+tres capas; en la barra lateral (`.on-dark`) el anillo es blanco.
+
+Valores claros anteriores (hasta B01, retirados): texto `#333333`/`#6D6D6D`,
+fondo `#FFFFFF`, superficie `#F5F6F3`, borde `#BCBCBC`, acento y foco petróleo.
 
 ## 5. Tipografía
 
@@ -236,5 +277,7 @@ interfaz acompaña ese carácter sin imitar la forma de la marca.
 ```
 
 **No se definen sombras para el logotipo.** El manual prohíbe efectos gráficos
-sobre la marca (pp. 21–22). Las sombras de interfaz, si se usan, se aplican a
-tarjetas y menús, nunca al logotipo ni al símbolo.
+sobre la marca (pp. 21–22). Desde B02 la interfaz tampoco usa sombras de
+elevación: tarjetas y menús se separan por la pila de superficies de §4 y un
+borde. Las únicas `box-shadow` restantes son trazos interiores (barra del
+enlace activo, anillo de la pestaña pulsada), no sombras.

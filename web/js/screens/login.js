@@ -66,7 +66,8 @@ export function renderLogin({ onSignedIn }) {
   );
 
   return el('div', { class: 'login' }, [
-    el('header', { class: 'login-header' }, [brandLogo({ width: 132 })]),
+    // Cabecera oscura: versión negativa oficial del logotipo (manual, p. 17).
+    el('header', { class: 'login-header' }, [brandLogo({ width: 132, dark: true })]),
     el('div', { class: 'login-main' }, [panel]),
   ]);
 }

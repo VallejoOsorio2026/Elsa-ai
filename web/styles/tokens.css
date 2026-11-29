@@ -6,9 +6,18 @@
  *
  *   --papelsa-*  identidad corporativa. No se tocan.
  *   --elsa-*     decisiones de producto de ELSA.
+ *
+ * Lienzo oscuro: decisión de producto (B01, aprobada por el operador en
+ * B02), no norma de marca: el manual no define modo oscuro
+ * (PAPELSA_BRAND_GUIDE.md §9.6). Valores y contrastes en DESIGN_TOKENS.md
+ * §3 y §4. Pendiente de visto bueno de PAPELSA.
  */
 
 :root {
+  /* Coincide con la meta de index.html: controles nativos y barras de
+   * desplazamiento oscuros. */
+  color-scheme: dark;
+
   /* --- Marca: Manual de Marca PAPELSA, p. 14 ------------------------ */
   --papelsa-verde: #a9c23f;        /* Pantone 2300 C */
   --papelsa-petroleo: #006975;     /* Pantone 2238 C */
@@ -43,29 +52,40 @@
   --elsa-interlineado-ajustado: 1.25;
   --elsa-interlineado-normal: 1.5;
 
-  /* --- Color funcional de interfaz ---------------------------------- */
-  --elsa-texto: var(--papelsa-gris-oscuro);
-  --elsa-texto-secundario: var(--papelsa-gris-medio);
-  --elsa-texto-inverso: var(--papelsa-blanco);
-  --elsa-fondo: var(--papelsa-blanco);
-  --elsa-superficie: #f5f6f3;
-  --elsa-superficie-alta: var(--papelsa-blanco);
-  --elsa-borde: var(--papelsa-gris-claro);
-  --elsa-borde-suave: #e4e6e2;
-  --elsa-acento: var(--papelsa-petroleo);
+  /* --- Color funcional de interfaz (B01: lienzo oscuro) ------------- */
+  /* Pila de superficies sin sombras: la profundidad la da el tono.
+   *   hundida #011d1c  <  fondo #012624  <  superficie #003734 */
+  --elsa-fondo: #012624;                 /* lienzo */
+  --elsa-superficie-hundida: #011d1c;    /* barra lateral, campos de texto */
+  --elsa-superficie: #003734;            /* tarjetas, mensajes, controles */
+  --elsa-superficie-alta: #003734;       /* .card: misma capa que superficie */
+  --elsa-superficie-hover: #0a4a46;      /* realce de controles al pasar */
+
+  --elsa-texto: #edfffe;                 /* 15,60 lienzo · 12,74 superficie */
+  --elsa-texto-titulo: var(--papelsa-blanco);
+  --elsa-texto-secundario: #bbc7c6;      /* 9,28 lienzo · 7,58 superficie */
+  --elsa-texto-inverso: #012624;         /* sobre verde: 8,03 */
+
+  --elsa-borde: #5f8480;                 /* ≥ 3,19 en las tres capas: límite de control */
+  --elsa-borde-suave: #14514c;           /* separador decorativo */
+
+  /* Acción y acento: el verde PAPELSA hace de «detalle luminoso». */
+  --elsa-acento: var(--papelsa-verde);   /* texto 8,03 lienzo · 6,56 superficie */
   --elsa-acento-grafico: var(--papelsa-verde);
-  --elsa-foco: var(--papelsa-petroleo);
+  --elsa-burbuja-usuario: var(--papelsa-petroleo); /* blanco encima: 6,41 */
+  --elsa-foco: var(--papelsa-verde);     /* anillo ≥ 6,5 en todas las capas */
   --elsa-foco-inverso: var(--papelsa-blanco);
 
-  /* --- Color semántico (decisión de producto, aprobado provisional) -- */
-  --elsa-error: #b3261e;
-  --elsa-error-surface: #fdecea;
-  --elsa-advertencia: #8a5a00;
-  --elsa-advertencia-surface: #fff6e5;
-  --elsa-exito: #1b6b3a;
-  --elsa-exito-surface: #e9f4ee;
-  --elsa-info: var(--papelsa-petroleo);
-  --elsa-info-surface: #e6f0f1;
+  /* --- Color semántico (B01: variantes para fondo oscuro) ------------ */
+  /* Texto ≥ 7:1 sobre su superficie y ≥ 7,5:1 sobre superficie general. */
+  --elsa-error: #ffb4ab;                 /* 9,29 sobre su superficie */
+  --elsa-error-surface: #3d1714;
+  --elsa-advertencia: #f2c46d;           /* 8,82 */
+  --elsa-advertencia-surface: #33290a;
+  --elsa-exito: #8fd6a6;                 /* 7,50 */
+  --elsa-exito-surface: #0b3a24;
+  --elsa-info: #8fd3db;                  /* 6,58 */
+  --elsa-info-surface: #00434a;
 
   /* --- Espaciado ---------------------------------------------------- */
   --elsa-espacio-1: 0.25rem;

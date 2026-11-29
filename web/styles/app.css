@@ -6,11 +6,14 @@
   min-height: 100vh;
   display: grid;
   grid-template-rows: auto 1fr;
-  background: var(--elsa-superficie);
+  background: var(--elsa-fondo);
 }
 
+/* Cabecera oscura con el logotipo negativo oficial (login.js pide
+ * brandLogo({dark: true})): versión que el manual prescribe sobre fondo
+ * oscuro (PAPELSA_BRAND_GUIDE.md §8.2). El SVG no se recolorea. */
 .login-header {
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie-hundida);
   border-bottom: 1px solid var(--elsa-borde-suave);
   display: flex;
   align-items: center;
@@ -50,15 +53,16 @@
   display: grid;
   gap: var(--elsa-espacio-1);
   padding: var(--elsa-espacio-3) var(--elsa-espacio-4);
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie);
   border: 1px solid var(--elsa-borde);
   border-radius: var(--elsa-radio-md);
   cursor: pointer;
   font: inherit;
+  color: var(--elsa-texto);
   min-height: 44px;
 }
 
-.identity-btn:hover { border-color: var(--elsa-acento); }
+.identity-btn:hover { border-color: var(--elsa-acento); background: var(--elsa-superficie-hover); }
 .identity-btn strong { font-size: var(--elsa-texto-md); }
 
 @media (min-width: 768px) {
@@ -99,7 +103,7 @@
   min-width: 0;
   gap: var(--elsa-espacio-3);
   padding: 0 var(--elsa-espacio-3);
-  background: var(--papelsa-blanco);
+  background: var(--elsa-fondo);
   border-bottom: 1px solid var(--elsa-borde-suave);
   position: sticky;
   top: 0;
@@ -131,7 +135,7 @@
   height: 44px;
   border: 1px solid var(--elsa-borde);
   border-radius: var(--elsa-radio-md);
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie);
   cursor: pointer;
   font-size: var(--elsa-texto-lg);
   color: var(--elsa-texto);
@@ -210,10 +214,10 @@
   top: calc(100% + var(--elsa-espacio-2));
   width: min(92vw, 320px);
   max-width: calc(100vw - 2 * var(--elsa-espacio-3));
-  background: var(--papelsa-blanco);
+  /* Sin sombra: el panel se separa por capa de color y borde. */
+  background: var(--elsa-superficie);
   border: 1px solid var(--elsa-borde);
-  border-radius: var(--elsa-radio-md);
-  box-shadow: 0 8px 24px rgba(51, 51, 51, 0.18);
+  border-radius: var(--elsa-radio-lg);
   padding: var(--elsa-espacio-3);
   z-index: 50;
 }
@@ -241,7 +245,7 @@
   cursor: pointer;
 }
 
-.identity-option:hover { background: var(--elsa-superficie); }
+.identity-option:hover { background: var(--elsa-superficie-hover); }
 
 .identity-option[aria-current="true"] {
   border-color: var(--elsa-acento);
@@ -277,8 +281,11 @@
   width: min(88vw, 300px);
   transform: translateX(-100%);
   transition: transform 0.2s ease;
-  background: var(--papelsa-petroleo);
-  color: var(--elsa-texto-inverso);
+  /* Capa hundida; el logotipo es la versión negativa (main.js), que el
+   * manual prescribe sobre fondo oscuro (PAPELSA_BRAND_GUIDE.md §8.2). */
+  background: var(--elsa-superficie-hundida);
+  border-right: 1px solid var(--elsa-borde-suave);
+  color: var(--elsa-texto);
   z-index: 40;
   display: flex;
   flex-direction: column;
@@ -293,13 +300,45 @@
 
 .sidebar-product {
   padding: 0 var(--elsa-espacio-4) var(--elsa-espacio-4);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.25);
+  border-bottom: 1px solid var(--elsa-borde-suave);
 }
 
 .sidebar-product .product-name { font-size: var(--elsa-texto-lg); }
-.sidebar-product p { color: rgba(255, 255, 255, 0.85); font-size: var(--elsa-texto-xs); margin: 0; }
+.sidebar-product p { color: var(--elsa-texto-secundario); font-size: var(--elsa-texto-xs); margin: 0; }
 
-.nav { list-style: none; margin: 0; padding: var(--elsa-espacio-3); display: grid; gap: var(--elsa-espacio-1); flex: 1; }
+.nav { list-style: none; margin: 0; padding: 0 var(--elsa-espacio-3); display: grid; gap: var(--elsa-espacio-1); }
+
+/* Dos grupos: las rutas de ELSA y, separadas, las aplicaciones
+ * independientes. El pie se empuja al fondo con margin-top: auto. */
+.nav-section { padding: var(--elsa-espacio-4) 0 var(--elsa-espacio-2); }
+.nav-section + .nav-section { border-top: 1px solid var(--elsa-borde-suave); }
+
+.nav-heading {
+  margin: 0 0 var(--elsa-espacio-2);
+  padding: 0 var(--elsa-espacio-6);
+  font-size: var(--elsa-texto-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--elsa-texto-secundario);
+}
+
+.nav-text { display: grid; min-width: 0; }
+
+.nav-note {
+  font-size: var(--elsa-texto-xs);
+  font-weight: 400;
+  color: var(--elsa-texto-secundario);
+}
+
+.nav-external-mark { margin-left: auto; flex: none; color: var(--elsa-texto-secundario); }
+
+.nav-hint {
+  margin: var(--elsa-espacio-2) 0 0;
+  padding: 0 var(--elsa-espacio-6);
+  font-size: var(--elsa-texto-xs);
+  color: var(--elsa-texto-secundario);
+}
 
 .nav-link {
   display: flex;
@@ -308,7 +347,7 @@
   min-height: 44px;
   padding: var(--elsa-espacio-2) var(--elsa-espacio-3);
   border-radius: var(--elsa-radio-md);
-  color: var(--elsa-texto-inverso);
+  color: var(--elsa-texto-secundario);
   text-decoration: none;
   font-size: var(--elsa-texto-sm);
   font-weight: 600;
@@ -320,11 +359,14 @@
   font-family: inherit;
 }
 
-.nav-link:hover { background: rgba(255, 255, 255, 0.12); }
+.nav-link:hover { background: var(--elsa-superficie); color: var(--elsa-texto); }
 
+/* Activo: capa elevada, texto blanco y barra verde a la izquierda. La barra
+ * es forma, no solo color, así que el estado no depende del tono. */
 .nav-link[aria-current="page"] {
-  background: var(--papelsa-blanco);
-  color: var(--papelsa-petroleo);
+  background: var(--elsa-superficie);
+  color: var(--elsa-texto-titulo);
+  box-shadow: inset 3px 0 0 var(--elsa-acento);
 }
 
 .nav-icon { flex: none; width: 20px; text-align: center; }
@@ -340,10 +382,11 @@
 }
 
 .sidebar-footer {
+  margin-top: auto;
   padding: var(--elsa-espacio-4);
-  border-top: 1px solid rgba(255, 255, 255, 0.25);
+  border-top: 1px solid var(--elsa-borde-suave);
   font-size: var(--elsa-texto-xs);
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--elsa-texto-secundario);
 }
 
 .scrim {
@@ -369,6 +412,10 @@
   .main { padding: var(--elsa-espacio-6); }
 }
 
+@media (min-width: 1024px) {
+  .main { padding: var(--elsa-espacio-8) var(--elsa-espacio-8) var(--elsa-espacio-12); }
+}
+
 .content { max-width: var(--elsa-contenido-max); margin: 0 auto; }
 
 .page-head { margin-bottom: var(--elsa-espacio-4); }
@@ -382,10 +429,10 @@
   display: grid;
   gap: var(--elsa-espacio-3);
   padding: var(--elsa-espacio-3) var(--elsa-espacio-4);
-  background: var(--elsa-superficie);
+  background: var(--elsa-superficie-hundida);
   border: 1px solid var(--elsa-borde-suave);
-  border-radius: var(--elsa-radio-md);
-  margin-bottom: var(--elsa-espacio-4);
+  border-radius: var(--elsa-radio-lg);
+  margin-bottom: var(--elsa-espacio-6);
   font-size: var(--elsa-texto-sm);
 }
 
@@ -394,7 +441,7 @@
 }
 
 .context-item { min-width: 0; }
-.context-item dt { font-size: var(--elsa-texto-xs); color: var(--elsa-texto-secundario); font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.context-item dt { font-size: var(--elsa-texto-xs); color: var(--elsa-texto-secundario); font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
 .context-item dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 
 .demo-banner {
@@ -432,11 +479,19 @@
 
 /* --- Chat ------------------------------------------------------------ */
 
+/* Columna de lectura centrada, como en los asistentes conversacionales:
+ * la barra de contexto conserva el ancho completo, la conversación no. */
 .chat {
   display: grid;
   gap: var(--elsa-espacio-4);
   min-width: 0;
+  max-width: 60rem;
+  margin-inline: auto;
 }
+
+.chat-intro { padding-block: var(--elsa-espacio-12) var(--elsa-espacio-8); }
+.chat-intro-title { font-size: var(--elsa-texto-xl); margin-bottom: var(--elsa-espacio-2); }
+.chat-intro p { max-width: 46ch; margin-inline: auto; }
 
 /* `min-width: 0` en la rejilla y en cada mensaje: sin eso, un elemento de
  * grid se niega a encoger por debajo de su contenido y una tabla ancha
@@ -452,7 +507,7 @@
 
 .msg {
   min-width: 0;
-  padding: var(--elsa-espacio-3) var(--elsa-espacio-4);
+  padding: var(--elsa-espacio-4) var(--elsa-espacio-6);
   border-radius: var(--elsa-radio-lg);
   max-width: 100%;
 }
@@ -460,8 +515,8 @@
 .msg p:last-child { margin-bottom: 0; }
 
 .msg-user {
-  background: var(--elsa-acento);
-  color: var(--elsa-texto-inverso);
+  background: var(--elsa-burbuja-usuario);
+  color: var(--papelsa-blanco);
   justify-self: end;
   max-width: min(100%, 46ch);
   border-bottom-right-radius: var(--elsa-radio-sm);
@@ -481,10 +536,11 @@
 }
 
 .evidence { margin-top: var(--elsa-espacio-3); min-width: 0; }
-.evidence h3 { font-size: var(--elsa-texto-sm); text-transform: uppercase; letter-spacing: 0.04em; color: var(--elsa-texto-secundario); }
+.evidence h3 { font-size: var(--elsa-texto-sm); text-transform: uppercase; letter-spacing: 0.08em; color: var(--elsa-texto-secundario); }
 
+/* Dentro del mensaje (capa superficie) la evidencia se hunde un nivel. */
 .fmea-card {
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie-hundida);
   border: 1px solid var(--elsa-borde-suave);
   border-left: 4px solid var(--elsa-acento-grafico);
   border-radius: var(--elsa-radio-md);
@@ -494,6 +550,91 @@
 
 .fmea-card p { margin-bottom: var(--elsa-espacio-1); }
 .fmea-head { display: flex; flex-wrap: wrap; gap: var(--elsa-espacio-2); align-items: center; justify-content: space-between; }
+
+/* --- Evidencia documental y candidatos (B03) ---------------------------
+ *
+ * Pasajes del contrato A05 y candidatos del contrato C03. .msg-abstention
+ * sigue sin uso: la abstención llega hoy como documents.status
+ * "no_evidence", que se muestra con un aviso. */
+
+.msg-pending { display: flex; align-items: center; gap: var(--elsa-espacio-3); }
+
+.passage-head,
+.candidate-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--elsa-espacio-2);
+}
+
+/* Marca D1…D8 / #1…#n: forma, no solo color, para citar en voz alta. */
+.passage-marker {
+  flex: none;
+  min-width: 2.25rem;
+  text-align: center;
+  padding: 0 var(--elsa-espacio-2);
+  border: 1px solid var(--elsa-acento);
+  border-radius: var(--elsa-radio-sm);
+  color: var(--elsa-acento);
+  font-weight: 700;
+}
+
+.passage-cite { margin: var(--elsa-espacio-1) 0; }
+
+/* Extracto literal: borde de cita y texto tal cual, sin cursiva que lo
+ * haga parecer redactado. */
+.passage-excerpt {
+  margin: var(--elsa-espacio-2) 0;
+  padding: var(--elsa-espacio-2) var(--elsa-espacio-3);
+  border-left: 3px solid var(--elsa-borde);
+  color: var(--elsa-texto);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.candidate p { margin: 0; }
+.candidate-code { font-weight: 700; color: var(--elsa-texto-titulo); }
+
+.degradation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--elsa-espacio-3);
+  font-size: var(--elsa-texto-sm);
+}
+
+/* Abstención: ELSA declara que no tiene evidencia. Borde discontinuo y
+ * etiqueta de texto; nunca solo color. */
+.msg-abstention {
+  background: var(--elsa-superficie-hundida);
+  border: 1px dashed var(--elsa-borde);
+}
+
+.source-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--elsa-espacio-2); }
+
+.source-item {
+  background: var(--elsa-superficie-hundida);
+  border: 1px solid var(--elsa-borde-suave);
+  border-left: 3px solid var(--elsa-acento-grafico);
+  border-radius: var(--elsa-radio-md);
+  padding: var(--elsa-espacio-2) var(--elsa-espacio-3);
+  font-size: var(--elsa-texto-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Candidato de Materiales: sugerencia, no elección. La confirmación por
+ * código exacto y ubicación la exige el contrato, no esta clase. */
+.candidate-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--elsa-espacio-2); }
+
+.candidate {
+  display: grid;
+  gap: var(--elsa-espacio-1);
+  background: var(--elsa-superficie-hundida);
+  border: 1px solid var(--elsa-borde);
+  border-radius: var(--elsa-radio-md);
+  padding: var(--elsa-espacio-3);
+  font-size: var(--elsa-texto-sm);
+}
 
 /* --- Compositor ------------------------------------------------------ */
 
@@ -514,10 +655,13 @@
   border: 1px solid var(--elsa-borde);
   border-radius: var(--elsa-radio-lg);
   padding: var(--elsa-espacio-2);
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie);
 }
 
+.composer-row:focus-within { border-color: var(--elsa-acento); }
+
 .composer-row textarea {
+  background: transparent;
   border: 0;
   min-height: 44px;
   padding: var(--elsa-espacio-2);
@@ -549,6 +693,9 @@
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+
+/* El verde sobre petróleo da 3,20: un enlace dentro de la burbuja hereda blanco. */
+.msg-user a { color: inherit; }
 
 .msg-user .chip { background: rgba(255, 255, 255, 0.18); border-color: rgba(255, 255, 255, 0.4); color: inherit; }
 
@@ -666,7 +813,7 @@
   min-height: 44px;
   border: 1px solid var(--elsa-borde);
   border-radius: var(--elsa-radio-md);
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie);
   font: inherit;
   color: inherit;
   cursor: pointer;
@@ -718,7 +865,7 @@
   padding: var(--elsa-espacio-3);
   border: 1px solid var(--elsa-borde-suave);
   border-radius: var(--elsa-radio-md);
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie-hundida);
 }
 
 .finding.is-known { border-left: 3px solid var(--elsa-exito); }
@@ -925,7 +1072,7 @@
 .review-head .tabs {
   border-bottom: 1px solid var(--elsa-borde-suave);
   padding: 0 var(--elsa-espacio-3);
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie-hundida);
 }
 
 .governance-note {
@@ -999,7 +1146,7 @@
   place-items: center;
   font-size: var(--elsa-texto-xs);
   font-weight: 700;
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie-hundida);
   border: 1px solid var(--elsa-borde);
 }
 
@@ -1046,7 +1193,7 @@
   border: 1px solid var(--elsa-borde);
   border-radius: var(--elsa-radio-completo);
   padding: 2px var(--elsa-espacio-2);
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie-hundida);
   font-weight: 700;
 }
 

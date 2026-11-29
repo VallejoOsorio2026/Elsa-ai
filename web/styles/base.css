@@ -29,6 +29,7 @@ h1, h2, h3, h4 {
   line-height: var(--elsa-interlineado-ajustado);
   margin: 0 0 var(--elsa-espacio-3);
   font-weight: 700;
+  color: var(--elsa-texto-titulo);
 }
 
 h1 { font-size: var(--elsa-texto-xl); }
@@ -93,8 +94,8 @@ img, svg { max-width: 100%; }
   top: -60px;
   z-index: 100;
   padding: var(--elsa-espacio-2) var(--elsa-espacio-4);
-  background: var(--papelsa-blanco);
-  color: var(--elsa-acento);
+  background: var(--elsa-superficie);
+  color: var(--elsa-texto-titulo);
   border: 2px solid var(--elsa-acento);
   border-radius: var(--elsa-radio-md);
   font-weight: 700;
@@ -143,13 +144,15 @@ img, svg { max-width: 100%; }
   gap: var(--elsa-espacio-2);
   min-height: 44px; /* objetivo táctil cómodo con guantes */
   padding: var(--elsa-espacio-2) var(--elsa-espacio-4);
-  border: 1px solid transparent;
+  /* El neutro sube un tono sobre tarjetas y mensajes y lleva borde de
+   * control (≥ 3:1): en la misma capa que su tarjeta perdía el contorno. */
+  border: 1px solid var(--elsa-borde);
   border-radius: var(--elsa-radio-md);
   font: inherit;
   font-size: var(--elsa-texto-sm);
   font-weight: 600;
   cursor: pointer;
-  background: var(--elsa-superficie);
+  background: var(--elsa-superficie-hover);
   color: var(--elsa-texto);
   text-decoration: none;
 }
@@ -159,29 +162,28 @@ img, svg { max-width: 100%; }
   cursor: not-allowed;
 }
 
+/* Primario: verde PAPELSA con texto oscuro (8,03). La antigua variante
+ * .btn-accent era idéntica en lienzo oscuro y no tenía usos: se retiró. */
 .btn-primary {
   background: var(--elsa-acento);
+  border-color: transparent;
   color: var(--elsa-texto-inverso);
 }
 
 .btn-secondary {
-  background: var(--papelsa-blanco);
+  background: transparent;
   border-color: var(--elsa-borde);
   color: var(--elsa-texto);
 }
 
-/* El verde corporativo no lleva texto sobre blanco (contraste 2,00). Aquí
- * es fondo, y el texto va en gris oscuro: 6,30. */
-.btn-accent {
-  background: var(--elsa-acento-grafico);
-  color: var(--papelsa-gris-oscuro);
-}
-
 .btn-danger {
-  background: var(--papelsa-blanco);
+  background: transparent;
   border-color: var(--elsa-error);
   color: var(--elsa-error);
 }
+
+.btn:not(:disabled):hover { border-color: var(--elsa-acento); }
+.btn-primary:not(:disabled):hover { border-color: transparent; text-decoration: underline; }
 
 .btn-block { width: 100%; }
 
@@ -235,10 +237,12 @@ textarea {
   font: inherit;
   font-size: var(--elsa-texto-md); /* 16px evita el zoom automático en iOS */
   color: var(--elsa-texto);
-  background: var(--papelsa-blanco);
+  background: var(--elsa-superficie-hundida);
 }
 
 textarea { min-height: 88px; resize: vertical; }
+
+::placeholder { color: var(--elsa-texto-secundario); opacity: 1; }
 
 /* --- Etiquetas de estado -------------------------------------------- */
 
@@ -274,11 +278,13 @@ textarea { min-height: 88px; resize: vertical; }
   /* Un contenedor con scroll propio también necesita poder encoger cuando
    * su padre es una rejilla. */
   min-width: 0;
+  /* El velo se funde con la capa de la tarjeta o del mensaje que contiene
+   * la tabla (--elsa-superficie, #003734); la sombra va en negro. */
   background-image:
-    linear-gradient(to right, var(--papelsa-blanco), rgba(255, 255, 255, 0)),
-    linear-gradient(to left, var(--papelsa-blanco), rgba(255, 255, 255, 0)),
-    linear-gradient(to right, rgba(51, 51, 51, 0.22), rgba(51, 51, 51, 0)),
-    linear-gradient(to left, rgba(51, 51, 51, 0.22), rgba(51, 51, 51, 0));
+    linear-gradient(to right, var(--elsa-superficie), rgba(0, 55, 52, 0)),
+    linear-gradient(to left, var(--elsa-superficie), rgba(0, 55, 52, 0)),
+    linear-gradient(to right, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0)),
+    linear-gradient(to left, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0));
   background-position: left center, right center, left center, right center;
   background-repeat: no-repeat;
   background-size: 28px 100%, 28px 100%, 14px 100%, 14px 100%;
@@ -310,7 +316,7 @@ th, td {
 thead th {
   white-space: nowrap;
   font-weight: 700;
-  background: var(--elsa-superficie);
+  background: var(--elsa-superficie-hundida);
   border-bottom: 2px solid var(--elsa-borde);
   font-size: var(--elsa-texto-xs);
   text-transform: uppercase;
