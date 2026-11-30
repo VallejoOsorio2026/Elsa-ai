@@ -30,9 +30,11 @@ Los hechos del bloque salen del contrato de Materiales; nada aquí los redacta
 un modelo ni los completa.
 """
 
+import asyncio
 import logging
+from typing import Any
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from pydantic import BaseModel, Field
 
 from elsa.api.deps import bearer_token, get_container, get_knowledge, get_settings
@@ -40,6 +42,8 @@ from elsa.api.errors import ApiError
 from elsa.api.v1.technical import resolve_asset
 from elsa.config import Settings
 from elsa.container import Container
+from elsa.core.answer_checks import missing_identifiers, off_topic
+from elsa.core.authorization import Scope
 from elsa.core.capability_outcomes import (
     UNBOUNDED_CLAIM_REFUSAL_MESSAGE,
     CapabilityCallStatus,
@@ -47,20 +51,33 @@ from elsa.core.capability_outcomes import (
     UncomposableOutcomeError,
     interpret_inventory_lookup,
 )
+from elsa.core.context_builder import build_context, neutralise_fences
 from elsa.core.coverage_policy import InventoryCoverageState
+from elsa.core.intensive_gate import GateOutcome
 from elsa.core.material_code import (
     EXPECTED_MATERIALS_CONTRACT_VERSION,
     CodeDetectionKind,
     detect_exact_material_code,
 )
+from elsa.core.material_search_request import (
+    SEARCH_QUERY_MAX_CHARS,
+    SEARCH_QUERY_MIN_CHARS,
+    MaterialSearchDetection,
+    SearchRequestKind,
+    detect_material_search_request,
+)
 from elsa.core.retrieval import Match, candidates_from, parse_query, search
+from elsa.logging import get_request_id
+from elsa.ports.evidence import EvidenceSet, EvidenceStrength
 from elsa.ports.knowledge import (
     BomItemRecord,
     FailureModeRecord,
     KnowledgeRepositoryPort,
     TechnicalAssetRecord,
 )
+from elsa.ports.material_search import MaterialSearchRequest, MaterialTextSearchPort
 from elsa.ports.materials import (
+    DerivedValue,
     MaterialLookupRequest,
     MaterialsContractViolationError,
     MaterialsLookupResult,
@@ -177,6 +194,110 @@ class AvailabilityBlock(BaseModel):
     scope_note: str | None = None
 
 
+class DocumentPassage(BaseModel):
+    """Un pasaje publicado, con su procedencia. El texto es un extracto, no una redacción."""
+
+    marker: str
+    document_code: str
+    document_title: str
+    version: int
+    section: str | None = None
+    page_start: int | None = None
+    page_end: int | None = None
+    excerpt: str
+    """Hasta ``_MAX_EXCERPT_CHARS`` caracteres del fragmento, con las vallas neutralizadas."""
+    channels: list[str] = Field(default_factory=list)
+    """Canales que lo encontraron: ``exact``, ``lexical``, ``semantic``."""
+
+
+class DocumentsBlock(BaseModel):
+    """Lo que la documentación publicada dice, sin intervención de un modelo."""
+
+    status: str
+    """``found`` · ``no_evidence`` · ``unavailable``."""
+    message: str
+    passages: list[DocumentPassage] = Field(default_factory=list)
+    channels_queried: list[str] = Field(default_factory=list)
+    evidence_strength: str = "none"
+    """``sufficient`` · ``weak`` · ``none``. Señal cualitativa de la recuperación."""
+    filtered_reason: str | None = None
+    """Por qué se descartaron los pasajes recuperados (``status`` pasa a ``no_evidence``):
+    ``identifier_not_in_evidence`` (el código preguntado no aparece en ningún pasaje) u
+    ``off_topic_evidence`` (evidencia débil y ningún pasaje comparte un término de tema con la
+    pregunta). Son los controles deterministas de A04.1; ``None`` si no se descartó nada."""
+
+
+class DegradationBlock(BaseModel):
+    """Una capacidad que se pidió y no estuvo disponible. La respuesta sale igual."""
+
+    reason: str
+    """``semantic_unavailable`` · ``documents_unavailable`` · ``busy`` (otra operación
+    intensiva en curso) · ``memory_low`` (RAM por debajo del margen de operación)."""
+    detail: str
+
+
+class SearchDerivedValue(BaseModel):
+    """Valor derivado por Materiales, con su regla. Las cifras viajan como texto decimal."""
+
+    value: str | bool
+    rule_reference: str
+    rule_verifiable: bool
+
+
+class MaterialCandidateEvidence(BaseModel):
+    """Una **sugerencia** de Materiales. No es un hecho y no está elegida (ADR 0040)."""
+
+    rank: int
+    code: str
+    descripcion: str | None = None
+    unidad: str | None = None
+    material_antiguo: str | None = None
+    match_kind: str
+    total_disponible: SearchDerivedValue
+    total_comprometido: SearchDerivedValue
+    dado_de_baja: SearchDerivedValue
+    location_count: int
+    requires_confirmation: str
+
+
+class SearchAbsenceEvidence(BaseModel):
+    reason: str
+    authoritative: bool
+    basis: str
+
+
+class SearchMetaEvidence(BaseModel):
+    query: str
+    applied_limit: int
+    has_more: bool
+    confidence_level: int
+    identification: str
+    absence: SearchAbsenceEvidence | None = None
+
+
+class SearchInventoryEvidence(BaseModel):
+    version_number: int
+    loaded_at: str
+    row_count: int
+    source_file_label: str | None = None
+
+
+class MaterialSearchBlock(BaseModel):
+    """Búsqueda de materiales por texto, solo ante «Buscar material:» (ADR 0040, C03 v1).
+
+    ``call_status``: ``OK`` · ``REJECTED`` · ``NO_ACTIVE_INVENTORY`` · ``UNAVAILABLE`` (de
+    Materiales) o ``NOT_SENT`` (ELSA no llamó: ``reason`` dice por qué). Ningún candidato se
+    elige automáticamente; la confirmación exige preguntar por el código exacto."""
+
+    call_status: str
+    message: str
+    reason: str | None = None
+    """Solo con ``NOT_SENT``: ``quantity_not_separable`` · ``invalid_length``."""
+    inventory: SearchInventoryEvidence | None = None
+    search: SearchMetaEvidence | None = None
+    candidates: list[MaterialCandidateEvidence] = Field(default_factory=list)
+
+
 class AskResponse(BaseModel):
     """Respuesta del piloto: siempre dice cómo se construyó."""
 
@@ -199,6 +320,21 @@ class AskResponse(BaseModel):
     attachment_note: str | None = None
     availability: AvailabilityBlock | None = None
     """Solo cuando la pregunta trae un código exacto. Aditivo: nunca altera el BOM."""
+
+    # --- A05.1: modo documental. Todo opcional y de tipos JSON nativos (ADR 0033 §4). ---
+    answer_mode: str = "documental"
+    """``documental``: pasajes publicados y citados, sin modelo. (A05.2 añadirá el modo
+    generativo experimental; ninguna respuesta de este bloque la redacta un modelo.)"""
+    documents: DocumentsBlock | None = None
+    """Pasajes de la documentación publicada y autorizada. Aditivo: nunca altera el BOM,
+    el AMEF ni la disponibilidad de Materiales."""
+    material_search: MaterialSearchBlock | None = None
+    """Solo ante «Buscar material:». Sugerencias de Materiales, nunca hechos (ADR 0040)."""
+    degradation: DegradationBlock | None = None
+    """Qué faltó y por qué, cuando una capacidad pedida no estuvo (regla 9). No es un error.
+
+    El identificador de la petición viaja en la cabecera ``X-Request-ID`` y en los logs, no
+    en el cuerpo: así la respuesta por el relay sigue siendo idéntica a la local (ADR 0033)."""
 
 
 def _validate_attachments(
@@ -299,6 +435,202 @@ def _build_message(
     )
 
 
+_MAX_PASSAGES = 8
+_MAX_EXCERPT_CHARS = 600
+_DOCUMENTS_FOUND = (
+    "Pasajes de la documentación publicada que coinciden con tu pregunta. Son extractos "
+    "literales con su cita: no los redacta ningún modelo."
+)
+_DOCUMENTS_NONE = (
+    "No encontré pasajes en la documentación publicada que tengas autorizada para esta pregunta."
+)
+_DOCUMENTS_NOT_PERTINENT = (
+    "Encontré pasajes cercanos, pero ninguno trata de lo que preguntas en la documentación "
+    "publicada que tienes autorizada."
+)
+_DOCUMENTS_UNAVAILABLE = (
+    "La consulta a la documentación no está disponible ahora. El resto de la respuesta sí."
+)
+
+
+async def _documents_for(
+    question: str,
+    scope: Scope,
+    container: Container,
+    settings: Settings,
+    request_id: str | None,
+) -> tuple[DocumentsBlock | None, DegradationBlock | None]:
+    """Bloque documental, o su ausencia declarada. Nunca lanza (regla 9).
+
+    Sin recuperación configurada (p. ej. backend en memoria) no hay bloque. Con ella, un fallo
+    o un plazo vencido se declara ``unavailable`` y el resto de la respuesta sale igual.
+    """
+    retrieval = container.document_retrieval
+    if retrieval is None:
+        return None, None
+    degradation: DegradationBlock | None = None
+    if container.semantic_status == "unavailable":
+        degradation = DegradationBlock(
+            reason="semantic_unavailable",
+            detail="Búsqueda semántica no disponible en este nodo: se buscó por coincidencia "
+            "exacta y léxica.",
+        )
+    unavailable_documents = (
+        DocumentsBlock(status="unavailable", message=_DOCUMENTS_UNAVAILABLE),
+        degradation
+        or DegradationBlock(
+            reason="documents_unavailable",
+            detail="La documentación no respondió a tiempo o no está accesible.",
+        ),
+    )
+
+    async def search() -> EvidenceSet:
+        return await retrieval.search(query=question, scopes=[scope], limit=_MAX_PASSAGES)
+
+    if container.semantic_status == "ready":
+        # Con BGE-M3 la recuperación es una operación intensiva (A05.3): una a la vez, con
+        # margen de memoria; un plazo vencido no libera la compuerta.
+        gated = await container.intensive_gate.run(
+            "document_retrieval",
+            search,
+            timeout_seconds=settings.assistant_documents_timeout_seconds,
+            request_id=request_id,
+        )
+        if gated.outcome is GateOutcome.BUSY:
+            return _busy_documents()
+        if gated.outcome is GateOutcome.MEMORY_LOW:
+            return _memory_low_documents()
+        if gated.outcome is not GateOutcome.OK or gated.value is None:
+            _logger.warning(
+                "document retrieval failed",
+                extra={
+                    "request_id": request_id,
+                    "outcome": gated.outcome.value,
+                    "error_type": gated.error_type,
+                },
+            )
+            return unavailable_documents
+        found = gated.value
+    else:
+        # Exacta + léxica: sin modelo, no ocupa la compuerta. Conserva su plazo de A05.1.
+        try:
+            async with asyncio.timeout(settings.assistant_documents_timeout_seconds):
+                found = await search()
+        except Exception as error:  # noqa: BLE001 - se declara, no se propaga
+            _logger.warning(
+                "document retrieval failed",
+                extra={"request_id": request_id, "error_type": type(error).__name__},
+            )
+            return unavailable_documents
+    block = _documents_block(found)
+    filtered = _not_pertinent(question, found) if block.passages else None
+    if filtered is not None:
+        block = DocumentsBlock(
+            status="no_evidence",
+            message=_DOCUMENTS_NOT_PERTINENT,
+            channels_queried=block.channels_queried,
+            evidence_strength=block.evidence_strength,
+            filtered_reason=filtered,
+        )
+    _logger.info(
+        "document retrieval",
+        extra={
+            "request_id": request_id,
+            "documents_status": block.status,
+            "filtered_reason": filtered,
+            "passages": len(block.passages),
+            "channels": block.channels_queried,
+            "evidence_strength": block.evidence_strength,
+            "chunk_ids": [e.provenance.chunk.id for e in found.evidence[:_MAX_PASSAGES]],
+        },
+    )
+    return block, degradation
+
+
+_DOCUMENTS_BUSY = (
+    "La consulta a la documentación está ocupada con otra pregunta. Vuelve a intentarlo en unos "
+    "segundos. El resto de la respuesta sí está."
+)
+_DOCUMENTS_MEMORY_LOW = (
+    "La consulta a la documentación no se hizo: el equipo tiene poca memoria libre ahora. El resto "
+    "de la respuesta sí está."
+)
+
+
+def _busy_documents() -> tuple[DocumentsBlock, DegradationBlock]:
+    return (
+        DocumentsBlock(status="unavailable", message=_DOCUMENTS_BUSY),
+        DegradationBlock(
+            reason="busy",
+            detail="Otra consulta intensiva está en curso en este nodo; solo se atiende una a la "
+            "vez. Inténtalo de nuevo en unos segundos.",
+        ),
+    )
+
+
+def _memory_low_documents() -> tuple[DocumentsBlock, DegradationBlock]:
+    return (
+        DocumentsBlock(status="unavailable", message=_DOCUMENTS_MEMORY_LOW),
+        DegradationBlock(
+            reason="memory_low",
+            detail="La memoria libre del nodo está por debajo del margen de operación: no se "
+            "consultó la documentación para no comprometer el equipo.",
+        ),
+    )
+
+
+def _not_pertinent(question: str, found: EvidenceSet) -> str | None:
+    """Controles de pertinencia de A04.1 sobre el conjunto recuperado, sin modelo.
+
+    - Si la pregunta nombra un identificador que **no aparece en ningún pasaje**, los pasajes son
+      de otro elemento (un código parecido no es el mismo): se descartan todos.
+    - Si la evidencia es **débil** y **ningún** pasaje comparte un término de tema con la pregunta,
+      son vecinos de otro tema (la búsqueda semántica siempre devuelve los más cercanos).
+
+    No descarta por ser ``weak`` ni pasaje a pasaje: basta un pasaje que trate el tema (también
+    por raíz común, p. ej. «engrasar»/«engrasadora») para conservar el conjunto. La evidencia
+    ``sufficient`` (coincidencia exacta o acuerdo entre canales) nunca pasa por el segundo filtro.
+    """
+    context = build_context(
+        found, budget_chars=_MAX_PASSAGES * _MAX_EXCERPT_CHARS * 20, max_items=_MAX_PASSAGES
+    )
+    if missing_identifiers(question, context):
+        return "identifier_not_in_evidence"
+    if found.strength is EvidenceStrength.WEAK and off_topic(question, context, drop_common=False):
+        return "off_topic_evidence"
+    return None
+
+
+def _documents_block(found: EvidenceSet) -> DocumentsBlock:
+    passages: list[DocumentPassage] = []
+    for index, item in enumerate(found.evidence[:_MAX_PASSAGES], start=1):
+        provenance = item.provenance
+        section = provenance.section
+        label: str | None = None
+        if section is not None:
+            label = f"{section.number_label or ''} {section.title}".strip() or None
+        passages.append(
+            DocumentPassage(
+                marker=f"D{index}",
+                document_code=provenance.document.code,
+                document_title=provenance.document.title,
+                version=provenance.version.version_number,
+                section=label,
+                page_start=provenance.chunk.page_start,
+                page_end=provenance.chunk.page_end,
+                excerpt=neutralise_fences(provenance.chunk.content)[:_MAX_EXCERPT_CHARS],
+                channels=sorted({hit.channel.value for hit in item.hits}),
+            )
+        )
+    return DocumentsBlock(
+        status="found" if passages else "no_evidence",
+        message=_DOCUMENTS_FOUND if passages else _DOCUMENTS_NONE,
+        passages=passages,
+        channels_queried=[channel.value for channel in found.channels_queried],
+        evidence_strength=found.strength.value,
+    )
+
+
 def get_materials(
     token: str = Depends(bearer_token),
     container: Container = Depends(get_container),
@@ -311,16 +643,157 @@ def get_materials(
     return container.materials_inventory(token)
 
 
+def get_material_search(
+    token: str = Depends(bearer_token),
+    container: Container = Depends(get_container),
+) -> MaterialTextSearchPort:
+    """Búsqueda por texto atada al token **de esta petición** (ADR 0040)."""
+    return container.material_text_search(token)
+
+
+# ----------------------------------------------------------------------
+# Búsqueda de materiales por texto (ADR 0040)
+# ----------------------------------------------------------------------
+
+_SEARCH_NOT_SENT = {
+    SearchRequestKind.QUANTITY_NOT_SEPARABLE: (
+        "Parece que tu búsqueda incluye una cantidad. Escríbela sin cantidad, solo con la "
+        "descripción del material (por ejemplo «Buscar material: rodamiento 6205 SKF»). "
+        "No envié nada a Materiales."
+    ),
+    SearchRequestKind.INVALID_LENGTH: (
+        f"El texto a buscar debe tener entre {SEARCH_QUERY_MIN_CHARS} y "
+        f"{SEARCH_QUERY_MAX_CHARS} caracteres. No envié nada a Materiales."
+    ),
+}
+_SEARCH_MESSAGES = {
+    CapabilityCallStatus.OK: (
+        "Materiales devolvió coincidencias por texto. Son sugerencias, no una identificación: "
+        "confirma el material preguntando por su código exacto."
+    ),
+    CapabilityCallStatus.REJECTED: (
+        "Materiales rechazó la búsqueda con tu sesión. No es una ausencia de información."
+    ),
+    CapabilityCallStatus.NO_ACTIVE_INVENTORY: (
+        "Materiales no tiene ahora una versión de inventario utilizable."
+    ),
+    CapabilityCallStatus.UNAVAILABLE: (
+        "La búsqueda de materiales por texto no está disponible en este momento. No es una "
+        "ausencia de información; la consulta por código exacto sigue disponible."
+    ),
+}
+_SEARCH_CONTRACT_ERROR = (
+    "La respuesta de Materiales a la búsqueda no cumple el contrato acordado, así que no la "
+    "muestro."
+)
+
+
+def _derived_evidence(value: DerivedValue[Any]) -> SearchDerivedValue:
+    raw = value.value
+    return SearchDerivedValue(
+        value=raw if isinstance(raw, bool) else str(raw),
+        rule_reference=value.rule_reference,
+        rule_verifiable=value.rule_verifiable,
+    )
+
+
+async def _material_search(
+    detection: MaterialSearchDetection, port: MaterialTextSearchPort
+) -> MaterialSearchBlock:
+    if detection.kind is not SearchRequestKind.QUERY or detection.query is None:
+        return MaterialSearchBlock(
+            call_status="NOT_SENT",
+            message=_SEARCH_NOT_SENT[detection.kind],
+            reason=detection.kind.value,
+        )
+    request = MaterialSearchRequest(
+        contract_version=EXPECTED_MATERIALS_CONTRACT_VERSION, query=detection.query
+    )
+    try:
+        result = await port.search_materials_by_text(request)
+    except MaterialsContractViolationError:
+        _logger.warning("materials text search rejected", extra={"category": "contract"})
+        return MaterialSearchBlock(call_status="UNAVAILABLE", message=_SEARCH_CONTRACT_ERROR)
+    block = MaterialSearchBlock(
+        call_status=result.call_status.value.upper(),
+        message=_SEARCH_MESSAGES.get(
+            result.call_status, _SEARCH_MESSAGES[CapabilityCallStatus.UNAVAILABLE]
+        ),
+    )
+    if result.call_status is not CapabilityCallStatus.OK or result.search is None:
+        return block
+    if result.inventory is not None:
+        block.inventory = SearchInventoryEvidence(
+            version_number=result.inventory.version_number,
+            loaded_at=result.inventory.loaded_at.isoformat(),
+            row_count=result.inventory.row_count,
+            source_file_label=result.inventory.source_file_label,
+        )
+    meta = result.search
+    block.search = SearchMetaEvidence(
+        query=meta.query,
+        applied_limit=meta.applied_limit,
+        has_more=meta.has_more,
+        confidence_level=meta.confidence_level,
+        identification=meta.identification,
+        absence=(
+            None
+            if meta.absence is None
+            else SearchAbsenceEvidence(
+                reason=meta.absence.reason,
+                authoritative=meta.absence.authoritative,
+                basis=meta.absence.basis,
+            )
+        ),
+    )
+    block.candidates = [
+        MaterialCandidateEvidence(
+            rank=c.rank,
+            code=c.code,
+            descripcion=c.descripcion,
+            unidad=c.unidad,
+            material_antiguo=c.material_antiguo,
+            match_kind=c.match_kind,
+            total_disponible=_derived_evidence(c.total_disponible),
+            total_comprometido=_derived_evidence(c.total_comprometido),
+            dado_de_baja=_derived_evidence(c.dado_de_baja),
+            location_count=c.location_count,
+            requires_confirmation=c.requires_confirmation,
+        )
+        for c in result.candidates
+    ]
+    return block
+
+
 @router.post("/ask", response_model=AskResponse)
 async def ask(
+    request: Request,
     payload: AskRequest,
     asset_record: TechnicalAssetRecord = Depends(resolve_asset),
     knowledge: KnowledgeRepositoryPort = Depends(get_knowledge),
     settings: Settings = Depends(get_settings),
     materials: MaterialsPort = Depends(get_materials),
+    material_search: MaterialTextSearchPort = Depends(get_material_search),
+    container: Container = Depends(get_container),
 ) -> AskResponse:
-    """Busca la pregunta en el BOM publicado y, si trae un código exacto, en Materiales."""
+    """Busca la pregunta en el BOM publicado, en la documentación publicada y, si trae un
+    código exacto, en Materiales. Ningún texto de esta respuesta lo redacta un modelo."""
     response = await _answer_from_published_knowledge(payload, asset_record, knowledge, settings)
+    request_id = get_request_id(request)
+    # `resolve_asset` ya aplicó RequireScope: aquí solo se llega con permiso sobre el activo,
+    # y la recuperación recibe ese único alcance (regla 3).
+    response.documents, response.degradation = await _documents_for(
+        payload.question,
+        Scope(domain=asset_record.domain, equipment=asset_record.code),
+        container,
+        settings,
+        request_id,
+    )
+    # ADR 0040: solo ante una solicitud explícita («Buscar material:»). Aditivo: no toca el
+    # BOM, el AMEF, los documentos ni la consulta por código exacto, que sigue igual.
+    search_detection = detect_material_search_request(payload.question)
+    if search_detection.kind is not SearchRequestKind.NOT_REQUESTED:
+        response.material_search = await _material_search(search_detection, material_search)
     detection = detect_exact_material_code(payload.question)
     if detection.kind is CodeDetectionKind.NOT_APPLICABLE:
         return response

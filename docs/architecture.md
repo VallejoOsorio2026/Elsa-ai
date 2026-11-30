@@ -531,6 +531,14 @@ Dos matices que conviene no perder de vista:
   camino completo se ejerce desde la herramienta de operación
   (`python -m elsa.tools.llm_runtime ask`), sin interfaz. Exponerlo es de un
   bloque posterior.
+- **`assistant.ask` sí devuelve la documentación publicada (A05.1, modo
+  documental).** Además del BOM, el AMEF y Materiales, que no cambian, trae un
+  bloque `documents` con hasta 8 pasajes citados del activo autorizado
+  (recuperación híbrida; `answer_mode="documental"`, `is_generated=false`).
+  Ningún modelo redacta nada. El canal semántico (BGE-M3) está **apagado por
+  defecto** (`ELSA_ASSISTANT_SEMANTIC_ENABLED`): encendido, se carga una sola vez
+  al arrancar y solo si la RAM lo permite; si no, exacto + léxico, declarado en
+  `degradation`. Ver [`a05-0-memoria-convivencia-cierre.md`](a05-0-memoria-convivencia-cierre.md).
 
 Los aportes del Bloque 3 se guardan **solo en memoria**: no hay adaptador de
 PostgreSQL ni migración, y por tanto no sobreviven a un reinicio. Es lo

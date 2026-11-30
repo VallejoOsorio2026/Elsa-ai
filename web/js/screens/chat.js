@@ -13,46 +13,55 @@ import { announce, el, formatBytes, notice } from '../ui.js';
 import { createComposer } from '../composer.js';
 
 const messages = [];
+let chatLog = null;
 
 export function renderChat(outlet) {
   const log = el('div', { class: 'chat-log', role: 'log', 'aria-live': 'polite' });
+  chatLog = log;
   const wrapper = el('div', { class: 'chat' }, [log]);
 
   const composer = createComposer({
     placeholder: 'Pregunta por un componente, un subsistema o un código de material…',
     submitLabel: 'Preguntar',
-    onSubmit: async ({ text, attachments }) => {
-      pushUser(text, attachments);
-      renderLog(log);
-      const pending = { role: 'pending' };
-      messages.push(pending);
-      renderLog(log);
-      try {
-        const answer = await api.request(
-          `/assistant/${state.scope.domain}/${state.scope.asset}/ask`,
-          {
-            method: 'POST',
-            body: {
-              question: text,
-              attachments: attachments.map((file) => ({
-                filename: file.name,
-                byte_size: file.size,
-                content_type: file.type || null,
-              })),
-            },
-          },
-        );
-        messages[messages.indexOf(pending)] = { role: 'assistant', answer };
-        announce('Respuesta recibida.');
-      } catch (error) {
-        messages[messages.indexOf(pending)] = { role: 'error', error };
-      }
-      renderLog(log);
-    },
+    onSubmit: ({ text, attachments }) => ask(log, text, attachments),
   });
 
   wrapper.append(composer.element);
   outlet.append(wrapper);
+  renderLog(log);
+}
+
+/**
+ * Envía una pregunta. La usan el compositor y el botón «Reintentar» de un
+ * aviso `busy`/`memory_low`: el reintento es siempre una acción del usuario,
+ * nunca un bucle automático (contrato A05, §4.5).
+ */
+async function ask(log, text, attachments) {
+  pushUser(text, attachments);
+  renderLog(log);
+  const pending = { role: 'pending' };
+  messages.push(pending);
+  renderLog(log);
+  try {
+    const answer = await api.request(
+      `/assistant/${state.scope.domain}/${state.scope.asset}/ask`,
+      {
+        method: 'POST',
+        body: {
+          question: text,
+          attachments: attachments.map((file) => ({
+            filename: file.name,
+            byte_size: file.size,
+            content_type: file.type || null,
+          })),
+        },
+      },
+    );
+    messages[messages.indexOf(pending)] = { role: 'assistant', answer, question: text };
+    announce('Respuesta recibida.');
+  } catch (error) {
+    messages[messages.indexOf(pending)] = { role: 'error', error };
+  }
   renderLog(log);
 }
 
@@ -76,8 +85,8 @@ function renderLog(log) {
 
 function buildIntro() {
   const name = state.asset?.name || state.scope?.asset || 'el equipo';
-  return el('div', { class: 'empty stack-sm' }, [
-    el('p', { text: `Pregunta sobre ${name}.` }),
+  return el('div', { class: 'empty chat-intro stack-sm' }, [
+    el('h2', { class: 'chat-intro-title', text: `Pregunta sobre ${name}.` }),
     el('p', {
       class: 'muted',
       text:
@@ -90,8 +99,10 @@ function buildIntro() {
 function buildMessage(message) {
   if (message.role === 'user') return buildUserMessage(message);
   if (message.role === 'pending') {
-    return el('div', { class: 'msg msg-assistant' }, [
+    // La búsqueda documental tarda unos segundos (A05 §4.8): se dice.
+    return el('div', { class: 'msg msg-assistant msg-pending' }, [
       el('span', { class: 'spinner', role: 'status', 'aria-label': 'Buscando' }),
+      el('span', { class: 'muted', text: 'Buscando en el conocimiento publicado…' }),
     ]);
   }
   if (message.role === 'error') {
@@ -99,7 +110,7 @@ function buildMessage(message) {
       notice('error', message.error.message),
     ]);
   }
-  return buildAnswer(message.answer);
+  return buildAnswer(message);
 }
 
 function buildUserMessage(message) {
@@ -117,23 +128,29 @@ function buildUserMessage(message) {
   ]);
 }
 
-function buildAnswer(answer) {
+function buildAnswer({ answer, question }) {
   const body = el('div', { class: 'msg msg-assistant stack-sm' });
 
   // La procedencia va arriba, no en una nota al pie: es lo primero que
   // necesita saber quien va a actuar sobre un equipo.
-  body.append(
-    el('div', { class: 'answer-origin' }, [
-      el('span', { class: 'tag tag-sim', text: 'Sin IA' }),
-      el('span', { class: 'muted', text: answer.engine_label }),
-    ]),
-  );
+  body.append(buildOrigin(answer));
+
+  // La degradación va antes que el contenido: explica por qué falta una
+  // parte, sin invalidar el resto (BOM, AMEF y Materiales siguen valiendo).
+  if (answer.degradation) body.append(buildDegradation(answer.degradation, question));
 
   body.append(el('p', { text: answer.message }));
 
   if (answer.source) {
     body.append(el('p', { class: 'muted', text: `Fuente: ${answer.source}.` }));
   }
+
+  if (answer.documents) body.append(buildDocuments(answer.documents));
+
+  // Nombre de campo PROPUESTO por B: el contrato A05 aún no transporta la
+  // búsqueda textual de Materiales (C03). Si A lo nombra de otra forma, se
+  // cambia solo aquí. Sin el campo, no se pinta nada.
+  if (answer.material_search) body.append(buildMaterialCandidates(answer.material_search));
 
   if (answer.components.length > 0) {
     body.append(buildComponents(answer.components));
@@ -148,6 +165,269 @@ function buildAnswer(answer) {
     body.append(notice('info', answer.attachment_note, 'Adjuntos'));
   }
   return body;
+}
+
+/**
+ * Motor y modo de la respuesta, tal como los declara el backend.
+ *
+ * «Sin IA» solo se muestra si el backend dice `is_generated: false`. El modo
+ * generativo (A05.2) aún no existe: la rama queda preparada para cuando el
+ * backend lo declare, nunca porque la interfaz lo suponga.
+ */
+function buildOrigin(answer) {
+  const generated = answer.is_generated === true;
+  const mode = answer.answer_mode;
+  return el('div', { class: 'answer-origin' }, [
+    generated
+      ? el('span', { class: 'tag tag-pending', text: 'Redactado por modelo · experimental' })
+      : el('span', { class: 'tag tag-sim', text: 'Sin IA' }),
+    mode && mode !== 'documental'
+      ? el('span', { class: 'tag tag-draft', text: `Modo: ${mode}` })
+      : null,
+    el('span', { class: 'muted', text: answer.engine_label }),
+  ]);
+}
+
+const DEGRADATION_LABEL = {
+  semantic_unavailable: 'Búsqueda semántica no disponible',
+  documents_unavailable: 'Documentos no disponibles',
+  busy: 'Nodo ocupado',
+  memory_low: 'Nodo sin memoria suficiente',
+};
+
+const RETRY_DELAY_MS = 5000;
+
+/**
+ * Aviso de degradación. Para `busy` y `memory_low` ofrece «Reintentar»,
+ * habilitado al cabo de unos segundos: un clic, una petición. Sin bucle.
+ */
+function buildDegradation(degradation, question) {
+  const label = DEGRADATION_LABEL[degradation.reason] || `Aviso: ${degradation.reason}`;
+  const box = el('div', { class: 'degradation stack-sm' }, [
+    notice('info', degradation.detail, label),
+  ]);
+  if ((degradation.reason === 'busy' || degradation.reason === 'memory_low') && question) {
+    const retry = el('button', {
+      class: 'btn btn-secondary',
+      type: 'button',
+      disabled: true,
+      text: 'Reintentar',
+      onClick: () => {
+        retry.disabled = true;
+        ask(chatLog, question, []);
+      },
+    });
+    setTimeout(() => {
+      retry.disabled = false;
+    }, RETRY_DELAY_MS);
+    box.append(
+      el('div', { class: 'degradation-actions' }, [
+        retry,
+        el('span', {
+          class: 'muted',
+          text: 'Vuelve a enviar la misma pregunta. Disponible en unos segundos.',
+        }),
+      ]),
+    );
+  }
+  return box;
+}
+
+const DOCUMENT_FILTER_LABEL = {
+  identifier_not_in_evidence: 'el código preguntado no aparece en ningún pasaje',
+  off_topic_evidence: 'los pasajes cercanos tratan de otro tema',
+};
+
+const CHANNEL_LABEL = { exact: 'exacto', lexical: 'léxico', semantic: 'semántico' };
+
+/**
+ * Bloque documental (contrato A05.1). Los pasajes son extractos LITERALES
+ * con su cita: se muestran como texto, nunca como HTML, y nunca como una
+ * respuesta redactada.
+ */
+function buildDocuments(documents) {
+  const section = el('div', { class: 'evidence stack-sm' }, [
+    el('h3', { text: 'Documentos publicados' }),
+  ]);
+
+  if (documents.status === 'no_evidence') {
+    section.append(notice('info', documents.message, 'Sin evidencia'));
+    const why = DOCUMENT_FILTER_LABEL[documents.filtered_reason] || documents.filtered_reason;
+    if (why) section.append(el('p', { class: 'muted', text: `Se descartaron pasajes: ${why}.` }));
+    return section;
+  }
+  if (documents.status === 'unavailable') {
+    section.append(notice('info', documents.message, 'No disponible'));
+    return section;
+  }
+  if (documents.status !== 'found') {
+    section.append(el('p', { class: 'muted', text: `Estado: ${documents.status}` }));
+    section.append(el('p', { text: documents.message }));
+    return section;
+  }
+
+  // Fuerza de la evidencia: «weak» es no concluyente y se dice antes de
+  // enseñar un solo pasaje.
+  if (documents.evidence_strength === 'weak') {
+    section.append(
+      notice(
+        'warn',
+        'Pasajes relacionados; puede que no respondan exactamente a la pregunta.',
+        'No concluyente',
+      ),
+    );
+  } else if (documents.evidence_strength === 'sufficient') {
+    section.append(
+      el('p', {}, [el('span', { class: 'tag tag-approved', text: 'Evidencia suficiente' })]),
+    );
+  } else if (documents.evidence_strength && documents.evidence_strength !== 'none') {
+    section.append(
+      el('p', { class: 'muted', text: `Fuerza de la evidencia: ${documents.evidence_strength}` }),
+    );
+  }
+  if (documents.message) section.append(el('p', { text: documents.message }));
+
+  section.append(
+    el(
+      'ol',
+      { class: 'source-list' },
+      (documents.passages || []).map((passage) => el('li', { class: 'source-item' }, buildPassage(passage))),
+    ),
+  );
+  const queried = documents.channels_queried || [];
+  if (queried.length > 0) {
+    section.append(
+      el('p', {
+        class: 'muted',
+        text: `Canales consultados: ${queried.map(channelLabel).join(', ')}.`,
+      }),
+    );
+  }
+  return section;
+}
+
+function channelLabel(channel) {
+  return CHANNEL_LABEL[channel] || channel;
+}
+
+function passageCitation(passage) {
+  const parts = [`${passage.document_code} · versión ${passage.version}`];
+  if (passage.section) parts.push(`sección ${passage.section}`);
+  if (passage.page_start != null) {
+    parts.push(
+      passage.page_end != null && passage.page_end !== passage.page_start
+        ? `págs. ${passage.page_start}–${passage.page_end}`
+        : `pág. ${passage.page_start}`,
+    );
+  }
+  return parts.join(' · ');
+}
+
+function buildPassage(passage) {
+  return [
+    el('div', { class: 'passage-head' }, [
+      el('span', { class: 'passage-marker mono', text: passage.marker }),
+      el('strong', { text: passage.document_title }),
+    ]),
+    el('p', { class: 'muted passage-cite', text: passageCitation(passage) }),
+    el('blockquote', { class: 'passage-excerpt', text: passage.excerpt }),
+    (passage.channels || []).length > 0
+      ? el(
+          'ul',
+          { class: 'chip-list', 'aria-label': 'Canales que encontraron este pasaje' },
+          passage.channels.map((channel) => el('li', { class: 'chip', text: channelLabel(channel) })),
+        )
+      : null,
+  ];
+}
+
+const MATCH_KIND_LABEL = {
+  CODE_FIELD: 'campo código',
+  OLD_CODE_FIELD: 'código antiguo',
+  REFERENCE: 'referencia',
+  MEASURE: 'medida',
+  DESCRIPTION_APPROX: 'descripción aproximada',
+  DESCRIPTION: 'descripción',
+  OTHER_MATCH: 'otra coincidencia',
+};
+
+/**
+ * Candidatos de la búsqueda textual de Materiales (contrato C03, V1).
+ *
+ * Son SUGERENCIAS, nunca una identificación: no hay botón de elegir ni orden
+ * propio (`rank` es el del motor). La confirmación por código exacto la hace
+ * el flujo de disponibilidad que ya existe: se indica al usuario cómo pedirla.
+ */
+function buildMaterialCandidates(block) {
+  const section = el('div', { class: 'evidence stack-sm' }, [
+    el('h3', { text: 'Posibles materiales · sugerencias por texto' }),
+  ]);
+
+  if (block.call_status === 'REJECTED') {
+    section.append(notice('error', 'Materiales rechazó la consulta: la sesión no tiene acceso al inventario.'));
+    return section;
+  }
+  if (block.call_status === 'NO_ACTIVE_INVENTORY') {
+    section.append(notice('warn', 'Materiales no tiene una versión de inventario utilizable ahora mismo.'));
+    return section;
+  }
+  if (block.call_status !== 'OK') {
+    // UNAVAILABLE y NOT_SENT (ELSA no llamó, p. ej. cantidad no separable) traen su mensaje.
+    section.append(el('p', { class: 'muted', text: block.message || `Estado de Materiales: ${block.call_status}` }));
+    return section;
+  }
+
+  const search = block.search || {};
+  const candidates = block.candidates || [];
+  section.append(
+    notice(
+      'warn',
+      'Son coincidencias por texto, no una identificación. Ninguna está elegida: ' +
+        'confirma el material preguntando por su código exacto antes de usarlo.',
+      'Sugerencias',
+    ),
+  );
+
+  if (candidates.length === 0) {
+    section.append(
+      el('p', { text: search.absence?.basis || 'La búsqueda no devolvió candidatos para este texto.' }),
+    );
+  } else {
+    section.append(
+      el('ol', { class: 'candidate-list' }, candidates.map((row) => buildCandidate(row))),
+    );
+  }
+
+  const meta = [];
+  if (block.inventory) meta.push(`inventario versión ${block.inventory.version_number}`);
+  if (search.confidence_level != null) {
+    meta.push(`nivel de coincidencia ${search.confidence_level} (orientativo, no decide)`);
+  }
+  if (search.has_more) meta.push('puede haber más coincidencias: afina el texto');
+  if (meta.length > 0) section.append(el('p', { class: 'muted', text: `Materiales · ${meta.join(' · ')}.` }));
+  return section;
+}
+
+function buildCandidate(row) {
+  const unit = row.unidad ? ` ${row.unidad}` : '';
+  return el('li', { class: 'candidate' }, [
+    el('div', { class: 'candidate-head' }, [
+      el('span', { class: 'passage-marker mono', text: `#${row.rank}` }),
+      el('span', { class: 'mono candidate-code', text: String(row.code) }),
+      el('span', { class: 'tag tag-draft', text: MATCH_KIND_LABEL[row.match_kind] || row.match_kind }),
+      row.dado_de_baja?.value === true
+        ? el('span', { class: 'tag tag-pending', text: 'Posible baja' })
+        : null,
+    ]),
+    el('p', { text: row.descripcion || 'Sin descripción en Materiales' }),
+    el('p', { class: 'muted' }, [
+      `Disponible ${row.total_disponible?.value ?? '—'}${unit} · `,
+      `comprometido ${row.total_comprometido?.value ?? '—'}${unit} · `,
+      `${row.location_count} ubicación${row.location_count === 1 ? '' : 'es'}. `,
+      'Totales derivados por Materiales; no son stock de un almacén.',
+    ]),
+    el('p', { class: 'muted', text: `Para confirmarlo, pregunta por el código ${row.code}.` }),
+  ]);
 }
 
 const AVAILABILITY_NOTICE = {

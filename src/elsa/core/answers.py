@@ -88,6 +88,24 @@ class AnswerWarning(StrEnum):
     CONTEXT_TRUNCATED = "context_truncated"
     """Un pasaje no cabía entero en el presupuesto y se recortó."""
 
+    IDENTIFIER_NOT_IN_EVIDENCE = "identifier_not_in_evidence"
+    """La pregunta nombra un código que no aparece en ningún pasaje autorizado.
+
+    Se abstiene sin llamar al modelo: un código parecido es otro elemento.
+    """
+
+    OFF_TOPIC_EVIDENCE = "off_topic_evidence"
+    """Evidencia débil y ningún pasaje comparte un término de tema con la pregunta.
+
+    Se abstiene sin llamar al modelo: lo recuperado es de otro tema.
+    """
+
+    FIGURE_NOT_IN_CITATION = "figure_not_in_citation"
+    """La respuesta da una cifra con unidad que no está en ninguna evidencia citada."""
+
+    PLACEHOLDER_IN_ANSWER = "placeholder_in_answer"
+    """La respuesta contiene un marcador de posición (`<...>`) en vez de un dato."""
+
     EVIDENCE_DROPPED = "evidence_dropped"
     """Evidencia autorizada que **no cupo** en el presupuesto de contexto.
 

@@ -15,12 +15,23 @@
     instala servicios, no toca el registro ni el cortafuegos y no abre puertos.
     Ver docs/pc1-modo-elsa-runbook.md.
 
+.PARAMETER Semantic
+    Perfil semántico de assistant.ask (A05.1): activa el canal BGE-M3 **solo en esta
+    sesión** (no toca el .env ni la configuración global, que lo deja apagado). La API
+    carga el modelo una vez al arrancar si la RAM disponible supera
+    ELSA_ASSISTANT_SEMANTIC_MIN_FREE_MB (5120 por defecto); si no, arranca con búsqueda
+    exacta + léxica y lo declara. Se niega si llama-server (Phi) está en marcha: en PC1
+    los dos modelos no conviven (A05.0). El arranque tarda 45-65 s más.
+
 .EXAMPLE
     .\scripts\Start-ElsaMode.ps1
+    .\scripts\Start-ElsaMode.ps1 -Semantic
 #>
 
 [CmdletBinding()]
-param()
+param(
+    [switch] $Semantic
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -32,6 +43,24 @@ $Python = Join-Path $RepoRoot '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $Python)) {
     Write-Host 'No se encontró el entorno de ELSA (.venv). Prepárelo siguiendo el README.' -ForegroundColor Red
     exit 2
+}
+
+if ($Semantic) {
+    if (Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue) {
+        Write-Host 'llama-server (Phi) está en marcha: BGE-M3 y Phi no conviven en PC1. Deténgalo antes.' -ForegroundColor Red
+        exit 2
+    }
+    # Solo este proceso y sus hijos: el supervisor copia el entorno a la API.
+    $env:ELSA_ASSISTANT_SEMANTIC_ENABLED = 'true'
+    $env:ELSA_EMBEDDINGS_MODEL_ID = 'BAAI/bge-m3'
+    $env:ELSA_EMBEDDINGS_REVISION = '5617a9f61b028005a4858fdac845db406aefb181'
+    $env:ELSA_EMBEDDINGS_DIMENSION = '1024'
+    $env:ELSA_EMBEDDINGS_DEVICE = 'cpu'
+    $env:ELSA_EMBEDDINGS_BATCH_SIZE = '4'
+    # Sin red hacia HuggingFace y sin conversión de pesos (docs/embeddings-operations.md).
+    $env:HF_HUB_OFFLINE = '1'
+    $env:DISABLE_SAFETENSORS_CONVERSION = '1'
+    Write-Host 'Perfil semántico aplicado a esta sesión (BGE-M3 se carga al arrancar si hay RAM).' -ForegroundColor Cyan
 }
 
 # Nombre de la ventana para el operador; algunos hosts no lo permiten.

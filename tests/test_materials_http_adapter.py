@@ -406,6 +406,39 @@ async def test_an_incompatible_descriptor_fails_closed(
     assert recorder.operations() == ["elsa_v1_get_contract_descriptor"]
 
 
+async def test_the_c03_descriptor_with_an_additional_operation_is_accepted() -> None:
+    """Gate de compatibilidad de C03 (handoff C → A/B §3): Materiales añade al final del
+    descriptor `search_materials_by_text`. Las tres operaciones originales y
+    `unsupported_fields` no cambian. El cliente de ELSA debe seguir funcionando: una
+    entrada adicional es un cambio compatible (ADR 0021 §15.1)."""
+    descriptor = json.loads(json.dumps(DESCRIPTOR))
+    descriptor["operations"].append(
+        {
+            "name": "search_materials_by_text",
+            "transport_binding": "/rest/v1/rpc/elsa_v1_search_materials_by_text",
+            "deprecated": False,
+        }
+    )
+    recorder = Recorder(
+        {
+            "elsa_v1_get_contract_descriptor": lambda _r: encode(descriptor),
+            "elsa_v1_lookup_material_by_code": lambda _r: encode(matched_body("1234567")),
+        }
+    )
+    bound = make_gateway(recorder).for_token(TOKEN)
+
+    result = await bound.lookup_material_by_code(request_for("1234567"))
+    parsed = await bound.get_contract_descriptor()
+
+    assert result.call_status is CapabilityCallStatus.OK
+    assert recorder.operations()[:2] == [
+        "elsa_v1_get_contract_descriptor",
+        "elsa_v1_lookup_material_by_code",
+    ]
+    assert [op.name for op in parsed.operations][-1] == "search_materials_by_text"
+    assert parsed.unsupported_fields == ("inventory.extracted_at",)
+
+
 async def test_the_descriptor_is_checked_once_and_shared_between_users() -> None:
     recorder = lookup_recorder(lambda _r: encode(matched_body()))
     gateway = make_gateway(recorder)

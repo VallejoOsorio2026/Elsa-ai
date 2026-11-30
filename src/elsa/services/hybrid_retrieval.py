@@ -58,10 +58,16 @@ class HybridRetrievalService:
         self,
         *,
         lexical: LexicalSearchPort,
-        vectors: VectorStorePort,
-        embeddings: EmbeddingsPort,
+        vectors: VectorStorePort | None,
+        embeddings: EmbeddingsPort | None,
         rrf_k: int = RRF_K,
     ) -> None:
+        """`vectors` y `embeddings` son opcionales (A05.1).
+
+        Sin ellos el canal semántico no se consulta y se declara en `channels_queried`: es el
+        modo de `assistant.ask` en PC1 cuando BGE-M3 no está cargado en el proceso. El modelo
+        **nunca** se carga aquí ni dentro de una petición.
+        """
         self._lexical = lexical
         self._vectors = vectors
         self._embeddings = embeddings
@@ -123,6 +129,8 @@ class HybridRetrievalService:
         y los nombres exactos tienen que seguir encontrándose. Se degrada a dos
         canales y se declara cuáles respondieron.
         """
+        if self._embeddings is None or self._vectors is None:
+            return None
         try:
             vectors = await self._embeddings.embed_queries([query])
             found = await self._vectors.search(
