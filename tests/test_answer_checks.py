@@ -115,7 +115,7 @@ class StubRetrieval:
 
 
 def service(result: EvidenceSet, llm: ScriptedLLMAdapter) -> GroundedGenerationService:
-    return GroundedGenerationService(retrieval=StubRetrieval(result), llm=llm)  # type: ignore[arg-type]
+    return GroundedGenerationService(retrieval=StubRetrieval(result), llm=llm)
 
 
 @pytest.mark.anyio

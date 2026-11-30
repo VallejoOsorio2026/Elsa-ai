@@ -221,7 +221,7 @@ async def test_a_technical_failure_is_unavailable_never_an_empty_list(status: in
 
 
 async def test_rejected_and_empty_answers_are_kept_distinct() -> None:
-    rejected = {
+    rejected: dict[str, Any] = {
         "contract_version": "1",
         "call_status": "REJECTED",
         "inventory": None,

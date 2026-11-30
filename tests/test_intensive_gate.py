@@ -4,6 +4,7 @@ que no libera la plaza mientras la operación sigue consumiendo recursos."""
 import asyncio
 import threading
 import time
+from typing import Any
 
 import pytest
 
@@ -158,7 +159,7 @@ def test_defaults_keep_the_timeouts_and_separate_the_memory_thresholds() -> None
         {"assistant_generation_timeout_seconds": 200.0, "llm_timeout_seconds": 120.0},
     ],
 )
-def test_unsafe_values_are_refused(overrides: dict[str, object]) -> None:
+def test_unsafe_values_are_refused(overrides: dict[str, Any]) -> None:
     from tests.conftest import make_test_settings
 
     with pytest.raises(ValueError):
