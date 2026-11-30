@@ -32,7 +32,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-__all__ = ["U2Inputs", "Verdict", "VerdictName", "decide", "main"]
+__all__ = ["U2Inputs", "Verdict", "VerdictName", "decide", "main", "restoration_ok"]
 
 
 class VerdictName(StrEnum):
@@ -66,6 +66,10 @@ class U2Inputs:
     stopped_ok: bool | None = None
     """El Modo ELSA quedó detenido al final."""
     restoration_ok: bool | None = None
+    node_registered_ok: bool | None = None
+    """El agente registró el nodo en el relay (evento ``node_registered`` en ``agent.log``)."""
+    no_account_rejected_ok: bool | None = None
+    """Un usuario de Materiales **sin cuenta en ELSA** fue rechazado en remoto."""
 
 
 @dataclass(frozen=True)
@@ -93,10 +97,18 @@ def decide(inputs: U2Inputs, required_checks: Iterable[str] = ()) -> Verdict:
         failures.append("el Modo ELSA no quedo detenido")
     elif inputs.stopped_ok is None:
         missing.append("detencion del Modo ELSA sin verificar")
+    if inputs.no_account_rejected_ok is False:
+        failures.append("un usuario sin cuenta ELSA no fue rechazado")
+    elif inputs.no_account_rejected_ok is None:
+        missing.append("rechazo del usuario sin cuenta ELSA sin evaluar")
     if inputs.startup_ok is False:
         blocked.append("ELSA local no arranco")
     elif inputs.startup_ok is None:
         missing.append("arranque sin evaluar")
+    if inputs.node_registered_ok is False:
+        blocked.append("el nodo no se registro en el relay")
+    elif inputs.node_registered_ok is None:
+        missing.append("registro del nodo sin acreditar")
     if inputs.access_ok is False:
         blocked.append("acceso remoto denegado")
     elif inputs.access_ok is None:
@@ -126,6 +138,26 @@ def _optional_bool(data: Mapping[str, Any], key: str) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def restoration_ok(observed: Any) -> bool | None:
+    """La configuración segura de Render está restaurada (D2.7 §11.2), según lo observado.
+
+    Exige las tres cosas: ``health/ready`` 200, identidad ``fake`` otra vez y el registro del
+    nodo respondiendo **exactamente 404**, porque con el relay apagado su ruta no existe. Un 500,
+    un fallo de conexión (``-1``) o cualquier otro código no acreditan la restauración: el relay
+    podría seguir montado y fallando. Sin observación → ``None`` (sin verificar).
+    """
+    if not isinstance(observed, Mapping):
+        return None
+    ready, fake, register = (
+        observed.get("ready"),
+        observed.get("auth_fake"),
+        observed.get("register"),
+    )
+    if not isinstance(ready, int) or not isinstance(register, int) or not isinstance(fake, bool):
+        return None
+    return ready == 200 and fake is True and register == 404
+
+
 def inputs_from_summary(summary: Mapping[str, Any]) -> tuple[U2Inputs, list[str]]:
     """Lee el ``summary.json`` del ejecutor. Lo que falta o no es booleano cuenta como no
     evaluado: nunca como aprobado."""
@@ -144,7 +176,10 @@ def inputs_from_summary(summary: Mapping[str, Any]) -> tuple[U2Inputs, list[str]
             access_ok=_optional_bool(summary, "access_ok"),
             ram_stop=summary.get("ram_stop") is True,
             stopped_ok=_optional_bool(summary, "stopped_ok"),
-            restoration_ok=_optional_bool(summary, "restoration_ok"),
+            # La restauración se decide aquí a partir de lo observado, no de un booleano del script.
+            restoration_ok=restoration_ok(summary.get("restore")),
+            node_registered_ok=_optional_bool(summary, "node_registered_ok"),
+            no_account_rejected_ok=_optional_bool(summary, "no_account_rejected_ok"),
         ),
         required_list,
     )

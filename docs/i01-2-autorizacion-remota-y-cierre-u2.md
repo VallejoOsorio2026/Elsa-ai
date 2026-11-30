@@ -136,9 +136,9 @@ El botón vuelve a quedar disponible para reintentar. **No** se implementó el f
 
   | Veredicto | Cuándo | Exit |
   |---|---|---|
-  | SATISFACTORIA | Arranque, acceso, R-a…R-e, detención y restauración aprobados | 0 |
-  | INSATISFACTORIA | Algún control obligatorio falló; incluye una restauración fallida, que nunca queda oculta, y la parada por RAM | 3 |
-  | BLOQUEADA | Arranque fallido o acceso denegado | 2 |
+  | SATISFACTORIA | Arranque, registro del nodo, acceso, rechazo del usuario sin cuenta, R-a…R-e, detención y restauración aprobados | 0 |
+  | INSATISFACTORIA | Algún control obligatorio falló: una restauración fallida (que nunca queda oculta), la parada por RAM o un usuario sin cuenta ELSA que no fue rechazado | 3 |
+  | BLOQUEADA | Arranque fallido, nodo no registrado o acceso denegado | 2 |
   | INCOMPLETA | Algún control omitido, detenido o sin verificar | 2 |
   | Parada operativa | Antes de la ventana (precondiciones o gates) | 1 |
 
@@ -228,3 +228,29 @@ El agente nuevo es compatible con un Render antiguo, así que revertir solo Rend
    - hacer R-a…R-e.
 5. Volver a PC1: escribir `FIN`, responder ACCESO y R-a…R-e, restaurar Render (**Save and deploy**) y escribir
    `RESTAURADO`.
+
+## 11. Ajustes de revisión del PR #74
+
+| # | Hallazgo | Corrección | Prueba |
+|---|---|---|---|
+| 1 | La restauración se aprobaba con cualquier código del registro del nodo distinto de 401 y 200, incluidos un 500 o un fallo de conexión | Se exige **404 exacto**, además de `ready=200` e identidad `fake`. Lo decide `u2_verdict.restoration_ok` a partir de lo observado (`summary.restore`), no un booleano del script | 8 casos de `restoration_ok` (404, 500, -1, 401, identidad real, 503, mal formado, sin observar); un 500 con R-a…R-e aprobados → INSATISFACTORIA |
+| 2 | Si vencía el plazo, había una interrupción o un error tras pedir el cambio en Render, podía faltar la guía de restauración | `RenderTouched` se marca **en cuanto se pide** el cambio, y un `try/finally` envuelve todo desde ese punto: si la restauración no se mostró, se muestra al salir | Simulación con la `Show-Restore` real: con `exit` y con error la tabla aparece 1 vez; si ya se mostró, no se repite |
+| 3 | La comprobación del despliegue no distinguía I01.2 de I01.1, porque `MaterialSearchBlock` y `DocumentsBlock` ya existían | Con el relay activo, los gates exigen en `openapi.json` los `operationId` `me_via_relay` y `assets_via_relay`, que solo existen en I01.2. Si faltan, se para y se guía la restauración. Con la configuración segura (modo local) esas rutas no se montan, por eso la comprobación va en los gates y no en el *precheck* | Análisis sintáctico; la prueba real queda para U2 |
+| 4 | El veredicto no exigía el registro efectivo del nodo ni el rechazo del usuario sin cuenta ELSA | Son **obligatorios**. **Registro del nodo:** evento `node_registered` en `%LOCALAPPDATA%\ELSA\mode\logs\agent.log` escrito tras el arranque, con un plazo de 90 s. **Usuario sin cuenta:** control `SIN-CUENTA`, que confirma el operador tras ACCESO. Resultado: nodo no registrado → BLOQUEADA; sin cuenta aceptado → INSATISFACTORIA; sin evaluar → INCOMPLETA | 4 casos nuevos en `test_u2_verdict.py` (27 en total) |
+
+**Para la próxima U2:** hace falta una cuenta de Materiales **sin** cuenta en ELSA para el control `SIN-CUENTA`. Si
+no existe, el veredicto será INCOMPLETA y no SATISFACTORIA.
+
+**Revisión del 02/12/2026 (misma corrección, más evidencia):**
+- **Hallazgo 2:**
+  - **Evidencia:** si la ventana termina sin verificar la restauración (plazo, Ctrl+C, error o gates fallidos),
+    `summary.json` registra `restore_pending: true` y `restore: null`. El veredicto es entonces INCOMPLETA.
+  - **Paradas operativas:** `Stop-U2` también deja en el registro `stopped_ok`, la detención verificada del Modo
+    ELSA.
+- **Hallazgo 4:**
+  - **Registro del nodo:** debe aparecer en la **misma línea** del log el evento `node_registered` y el
+    `node_id` `pc1-pilot` (parámetro `-NodeId`). Un registro de otro nodo no cuenta.
+  - **Controles obligatorios:** registro del nodo, inicio de sesión del usuario autorizado (ACCESO), rechazo 403 del
+    usuario sin cuenta (SIN-CUENTA), R-a…R-e, detención y restauración con 404 exacto. Ninguno puede faltar ni quedar
+    omitido para llegar a SATISFACTORIA.
+  - **Cuentas:** solo cuentas de prueba existentes; no se crean usuarios ni se cambian permisos.

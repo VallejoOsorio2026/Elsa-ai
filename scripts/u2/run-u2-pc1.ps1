@@ -32,6 +32,7 @@
 param(
     [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedHead,
     [ValidatePattern('^https://')][string]$RelayUrl = 'https://elsa-relay-pilot.onrender.com',
+    [ValidatePattern('^[A-Za-z0-9._-]{1,64}$')][string]$NodeId = 'pc1-pilot',
     [ValidateRange(10, 90)][int]$WindowMinutes = 45,
     [switch]$PrecheckOnly
 )
@@ -47,8 +48,8 @@ $RunDir = Join-Path $env:LOCALAPPDATA ('ELSA\u2\run-' + (Get-Date -Format 'yyyyM
 New-Item -ItemType Directory -Path $RunDir -Force | Out-Null
 $Log = Join-Path $RunDir 'log.txt'
 $Summary = [ordered]@{ started = (Get-Date).ToString('s'); expected_head = $ExpectedHead; required_checks = $RequiredChecks
-    gates = $null; startup_ok = $null; access_ok = $null; access_detail = $null; ram_stop = $false; ram_min_mb = $null
-    checks = @(); stopped_ok = $null; restoration_ok = $null; restore = $null; verdict = $null; verdict_reasons = @()
+    gates = $null; startup_ok = $null; node_registered_ok = $null; access_ok = $null; no_account_rejected_ok = $null; access_detail = $null; ram_stop = $false; ram_min_mb = $null
+    checks = @(); stopped_ok = $null; restoration_ok = $null; restore_pending = $false; restore = $null; verdict = $null; verdict_reasons = @()
     stop_reason = $null; finished = $null; writes = 'NINGUNA' }
 Add-Type -AssemblyName Microsoft.VisualBasic
 $CI = New-Object Microsoft.VisualBasic.Devices.ComputerInfo
@@ -79,7 +80,9 @@ function Stop-ElsaNode {
     }
     return $false
 }
+$Script:RestoreShown = $false
 function Show-Restore {
+    $Script:RestoreShown = $true
     Write-Host ''
     Write-Host '== RESTAURACION DE RENDER (D2.7 11.2): elsa-relay-pilot -> Environment -> "Save and deploy" ==' -ForegroundColor Yellow
     Write-Host '   ELSA_AUTH_PROVIDER=fake | ELSA_ASSISTANT_EXECUTION_MODE=local | ELSA_RELAY_ENABLED=false | ELSA_WEB_UI_ENABLED=false'
@@ -123,7 +126,8 @@ function Invoke-Status([string]$Method, [string]$Url, [string]$Body = $null) {
 # Parada operativa ANTES de la ventana funcional (precondiciones, gates). Exit 1.
 function Stop-U2([string]$Reason) {
     Clear-Secrets
-    if ($Script:NodeStarted) { [void](Stop-ElsaNode) }
+    if ($Script:NodeStarted) { $Summary.stopped_ok = Stop-ElsaNode; Write-Log "Modo ELSA detenido: $($Summary.stopped_ok)" $(if ($Summary.stopped_ok) { 'PASS' } else { 'FAIL' }) }
+    if ($Script:RenderTouched) { $Summary.restore_pending = $true }
     $Summary.stop_reason = $Reason; Write-Log "PARADA: $Reason" 'STOP'
     if ($Script:RenderTouched) { Write-Log 'Render ya se modifico: restauralo con la tabla siguiente.' 'WARN'; Show-Restore }
     $Summary.verdict = 'PARADA OPERATIVA'
@@ -162,7 +166,11 @@ Write-Log "git: main @ $head, arbol limpio; sin llama-server; puerto 8000 libre"
 $oa = Invoke-Status 'GET' "$RelayUrl/openapi.json"
 if ($oa.code -ne 200 -or -not $oa.text.Contains('MaterialSearchBlock') -or -not $oa.text.Contains('DocumentsBlock')) { Stop-U2 'el relay piloto no publica el contrato esperado: despliega el main indicado ("Deploy latest commit")' }
 Write-Log 'relay piloto: contrato publicado (openapi) presente' 'PASS'
-if ($PrecheckOnly) { $Summary.verdict = 'PRECHECK OK'; Write-Log 'PrecheckOnly: sin credencial, sin Render, sin BGE-M3' 'PASS'; Save-Summary; exit 0 }
+if ($PrecheckOnly) { $Summary.verdict = 'PRECHECK OK'; Write-Log 'PrecheckOnly: sin credencial, sin Render, sin BGE-M3 (I01.2 se acredita en los gates, con el relay activo)' 'PASS'; Save-Summary; exit 0 }
+
+# Desde aqui se pide modificar Render: pase lo que pase (plazo, Ctrl+C, error), las instrucciones de restauracion
+# se muestran al salir si no se mostraron ya (I01.2, hallazgo 2).
+try {
 
 # ------------------------------------------------------------------ 3. credencial NUEVA del nodo (solo en memoria)
 $bytes = New-Object byte[] 32
@@ -174,6 +182,7 @@ $Script:NodeToken = ConvertTo-SecureString $plain -AsPlainText -Force
 $tokenLen = $plain.Length; $plain = $null; [Array]::Clear($bytes, 0, $bytes.Length)
 Write-Log "credencial nueva del nodo: token de $tokenLen caracteres (solo en memoria), hash de $($hash.Length) hex" 'PASS'
 Set-Clipboard -Value $hash
+$Script:RenderTouched = $true   # desde que se PIDE el cambio: puede haberse aplicado a medias
 Write-Host ''
 Write-Host '== CONFIGURA RENDER (elsa-relay-pilot -> Environment -> "Save and deploy", nunca "Save only") ==' -ForegroundColor Yellow
 Write-Host '   El HASH del nodo (no el token) esta en el portapapeles de PC1: pegalo en ELSA_RELAY_NODE_TOKEN_SHA256.' -ForegroundColor Yellow
@@ -190,7 +199,6 @@ while ($ans -ne 'LISTO') {
 }
 try { Set-Clipboard -Value ' ' } catch { }
 $hash = $null
-$Script:RenderTouched = $true
 Write-Log 'Render configurado por el operador; portapapeles limpiado'
 
 # ------------------------------------------------------------------ 4. gates de Render (D2.7 8.2), sin credenciales
@@ -199,9 +207,15 @@ $authFake = $ready.text -match '"auth":\{[^}]*fake'
 $reg = Invoke-Status 'POST' "$RelayUrl/api/v1/relay/node/register" '{}'
 $ask = Invoke-Status 'POST' "$RelayUrl/api/v1/assistant/mantenimiento/prensa-ejemplo/ask" '{"question":"gate"}'
 $me = Invoke-Status 'GET' "$RelayUrl/api/v1/me"
-$Summary.gates = [ordered]@{ ready = $ready.code; auth_fake = $authFake; register_without_credential = $reg.code; ask_without_jwt = $ask.code; me_without_jwt = $me.code }
-$gatesOk = ($ready.code -eq 200) -and (-not $authFake) -and ($reg.code -eq 401) -and ($ask.code -eq 401) -and ($me.code -eq 401)
-Write-Log ("gates de Render: ready={0} identidad_fake={1} registro_sin_credencial={2} ask_sin_jwt={3} me_sin_jwt={4}" -f $ready.code, $authFake, $reg.code, $ask.code, $me.code) $(if ($gatesOk) { 'PASS' } else { 'FAIL' })
+# I01.2 frente a I01.1 (hallazgo 3): MaterialSearchBlock y DocumentsBlock ya existian en I01.1. Solo el codigo de I01.2
+# monta, en modo relay, /me y /assets resueltos por PC1 (operationId me_via_relay / assets_via_relay). Con la
+# configuracion segura (modo local) esas rutas no se montan, por eso se comprueba aqui y no en el precheck.
+$oaRelay = Invoke-Status 'GET' "$RelayUrl/openapi.json"
+$deployI012 = ($oaRelay.code -eq 200) -and $oaRelay.text.Contains('me_via_relay') -and $oaRelay.text.Contains('assets_via_relay')
+$Summary.gates = [ordered]@{ ready = $ready.code; auth_fake = $authFake; register_without_credential = $reg.code; ask_without_jwt = $ask.code; me_without_jwt = $me.code; deploy_i01_2 = $deployI012 }
+$gatesOk = ($ready.code -eq 200) -and (-not $authFake) -and ($reg.code -eq 401) -and ($ask.code -eq 401) -and ($me.code -eq 401) -and $deployI012
+Write-Log ("gates de Render: ready={0} identidad_fake={1} registro_sin_credencial={2} ask_sin_jwt={3} me_sin_jwt={4} codigo_I01.2={5}" -f $ready.code, $authFake, $reg.code, $ask.code, $me.code, $deployI012) $(if ($gatesOk) { 'PASS' } else { 'FAIL' })
+if (-not $deployI012) { Stop-U2 'el relay no sirve el codigo de I01.2 (sin /me ni /assets por relay): despliega el main con I01.2' }
 if (-not $gatesOk) { Stop-U2 'gates de Render no superados: revisa las variables (identidad real, relay activo, hash) y que el despliegue este Live' }
 
 # ------------------------------------------------------------------ 5. PC1 solo servidor: sin navegador ni Claude, RAM suficiente
@@ -219,6 +233,8 @@ Write-Log "PC1 solo servidor: sin navegador ni Claude; RAM $(Get-AvailMB) MB" 'P
 # ------------------------------------------------------------------ 6..9: ventana funcional. Todo final pasa por el veredicto.
 try {
     # 6. Modo ELSA semantico + agente; el token solo por entorno
+    $agentLog = Join-Path $env:LOCALAPPDATA 'ELSA\mode\logs\agent.log'
+    $agentLogOffset = $(if (Test-Path $agentLog) { (Get-Item $agentLog).Length } else { 0 })
     $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Script:NodeToken)
     try { $env:ELSA_AGENT_NODE_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
     try {
@@ -237,10 +253,31 @@ try {
     $Summary.startup_ok = $up
     if ($null -ne $ramStop) { $Summary.ram_stop = $true; $Summary.ram_min_mb = $ramStop; Write-Log "RAM $ramStop MB < $StopMB MB durante el arranque" 'FAIL' }
     elseif (-not $up) { Write-Log 'ELSA local no arranco en 300 s' 'FAIL' }
-    else { Write-Log "ELSA local viva; RAM $(Get-AvailMB) MB. Comprueba en la ventana Modo ELSA que el nodo pc1-pilot quedo registrado." 'PASS' }
+    else { Write-Log "ELSA local viva; RAM $(Get-AvailMB) MB" 'PASS' }
+
+    # 6 bis. Registro EFECTIVO del nodo (hallazgo 4): evento node_registered escrito en agent.log tras el arranque.
+    if ($up -and -not $Summary.ram_stop) {
+        $regEnd = (Get-Date).AddSeconds(90); $registered = $false
+        while (-not $registered -and (Get-Date) -lt $regEnd) {
+            if (Test-Path $agentLog) {
+                $fs = [IO.File]::Open($agentLog, 'Open', 'Read', 'ReadWrite')
+                try {
+                    $len = $fs.Length
+                    if ($len -gt $agentLogOffset) {
+                        [void]$fs.Seek($agentLogOffset, 'Begin'); $buf = New-Object byte[] ($len - $agentLogOffset); [void]$fs.Read($buf, 0, $buf.Length)
+                        # El evento y el nodo en la MISMA linea: node_registered de pc1-pilot, no de otro nodo.
+                        $registered = @([Text.Encoding]::UTF8.GetString($buf) -split '\r?\n' | Where-Object { $_.Contains('node_registered') -and $_.Contains("""$NodeId""") }).Count -gt 0
+                    }
+                } finally { $fs.Dispose() }
+            }
+            if (-not $registered) { Start-Sleep -Seconds 3 }
+        }
+        $Summary.node_registered_ok = $registered
+        Write-Log "registro del nodo $NodeId en el relay (agent.log, node_registered): $registered" $(if ($registered) { 'PASS' } else { 'FAIL' })
+    }
 
     # 7. Validacion desde el OTRO computador, con vigilancia de RAM (el aviso se muestra UNA vez)
-    if ($up -and -not $Summary.ram_stop) {
+    if ($up -and -not $Summary.ram_stop -and $Summary.node_registered_ok) {
         $csv = Join-Path $RunDir 'ram.csv'; 'time,available_mb' | Out-File $csv -Encoding utf8
         Write-Host ''
         Write-Host '== VALIDACION REMOTA (en el OTRO computador) ==' -ForegroundColor Yellow
@@ -284,13 +321,21 @@ $checkText = [ordered]@{
     'R-e' = 'A 320 px y 1366 px: sin desplazamiento horizontal, la barra no tapa la respuesta, botones de 44 px o mas'
 }
 $dependentReason = $null
-if (-not $Summary.startup_ok) { $dependentReason = 'BLOQUEADO' }
+if (-not $Summary.startup_ok -or -not $Summary.node_registered_ok) { $dependentReason = 'BLOQUEADO' }
 elseif ($Summary.ram_stop) { $dependentReason = 'DETENIDO' }
 else {
     Write-Host ''
     Write-Host '   [ACCESO] El USUARIO DE PRUEBA inicio sesion en el relay y vio su equipo (antes de R-a..R-e).'
     $a = Ask-Choice '   Resultado (s/n):' @('s', 'n') 15
-    if ($a -eq 's') { $Summary.access_ok = $true; Write-Log 'acceso remoto: PASS' 'PASS' }
+    if ($a -eq 's') {
+        $Summary.access_ok = $true; Write-Log 'acceso remoto: PASS' 'PASS'
+        # Rechazo de una cuenta de Materiales SIN cuenta en ELSA (hallazgo 4). 'o' o plazo = sin evaluar.
+        Write-Host '   [SIN-CUENTA] Con una cuenta de Materiales SIN cuenta en ELSA, el inicio de sesion remoto muestra'
+        Write-Host '                "no tiene una cuenta activa en ELSA" y no da acceso.'
+        $n = Ask-Choice '   Resultado (s/n/o):' @('s', 'n', 'o') 15
+        $Summary.no_account_rejected_ok = $(if ($n -eq 's') { $true } elseif ($n -eq 'n') { $false } else { $null })
+        Write-Log "usuario sin cuenta ELSA rechazado: $(if ($null -eq $Summary.no_account_rejected_ok) { 'SIN EVALUAR' } else { $Summary.no_account_rejected_ok })" $(if ($Summary.no_account_rejected_ok -eq $true) { 'PASS' } elseif ($Summary.no_account_rejected_ok -eq $false) { 'FAIL' } else { 'WARN' })
+    }
     else {
         $Summary.access_ok = $(if ($a -eq 'n') { $false } else { $null })
         $rd = Read-Answer '   Mensaje mostrado o causa (sin datos personales ni secretos):' (Get-Date).AddMinutes(10)
@@ -320,8 +365,23 @@ while ($ans -ne 'RESTAURADO') {
 $ready = Invoke-Status 'GET' "$RelayUrl/api/v1/health/ready"
 $reg = Invoke-Status 'POST' "$RelayUrl/api/v1/relay/node/register" '{}'
 $fakeBack = $ready.text -match '"auth":\{[^}]*fake'
-$Summary.restoration_ok = ($ready.code -eq 200) -and $fakeBack -and ($reg.code -ne 401) -and ($reg.code -ne 200)
-$Summary.restore = [ordered]@{ ready = $ready.code; auth_fake = $fakeBack; register = $reg.code }
-Write-Log ("restauracion: ready={0} identidad_fake={1} registro={2}" -f $ready.code, $fakeBack, $reg.code) $(if ($Summary.restoration_ok) { 'PASS' } else { 'FAIL' })
+# Hallazgo 1: solo un 404 exacto acredita que la ruta del nodo ya no existe. Un 500 o un fallo de conexion (-1), no.
+# La decision final la toma u2_verdict.restoration_ok a partir de estos valores observados.
+$Summary.restoration_ok = ($ready.code -eq 200) -and $fakeBack -and ($reg.code -eq 404)
+$Summary.restore = [ordered]@{ ready = $ready.code; auth_fake = [bool]$fakeBack; register = $reg.code }
+Write-Log ("restauracion: ready={0} identidad_fake={1} registro={2} (se exige 404)" -f $ready.code, $fakeBack, $reg.code) $(if ($Summary.restoration_ok) { 'PASS' } else { 'FAIL' })
 
 Complete-U2
+} finally {
+    # Plazo vencido, Ctrl+C o error inesperado despues de pedir el cambio en Render: nunca sin instrucciones.
+    if ($Script:RenderTouched -and $null -eq $Summary.restore) {
+        # Evidencia: la ventana termino sin verificar la restauracion (plazo, Ctrl+C, error o gates fallidos).
+        $Summary.restore_pending = $true
+        try { Save-Summary } catch { }
+    }
+    if ($Script:RenderTouched -and -not $Script:RestoreShown) {
+        Write-Host ''
+        Write-Host '   La ventana termino antes de verificar la restauracion: restaura Render ahora.' -ForegroundColor Red
+        Show-Restore
+    }
+}
