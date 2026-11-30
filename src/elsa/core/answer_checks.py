@@ -160,7 +160,13 @@ def topic_terms(
     return tuple(terms)
 
 
-def off_topic(question: str, context: BuiltContext, *, drop_common: bool = True) -> bool:
+def off_topic(
+    question: str,
+    context: BuiltContext,
+    *,
+    drop_common: bool = True,
+    head: int | None = None,
+) -> bool:
     """Ningún pasaje del contexto comparte un término de tema con la pregunta.
 
     Se usa solo con evidencia débil. Si la pregunta no deja ningún término de tema (todo
@@ -170,6 +176,12 @@ def off_topic(question: str, context: BuiltContext, *, drop_common: bool = True)
     pasajes **sí** cuenta como tema. Allí indica que el conjunto trata de eso (p. ej.
     «lubrican» frente a pasajes de lubricación); los nombres del equipo y del documento ya se
     excluyen por la procedencia. La generación de A04.1 conserva el comportamiento original.
+
+    ``head`` (I01.1): solo los ``head`` pasajes **mejor clasificados** cuentan para la
+    coincidencia de tema. Con evidencia débil, que un término secundario de la pregunta
+    aparezca en un pasaje lejano (p. ej. «tablero» en una advertencia de seguridad, puesto 4,
+    ante «¿qué voltaje lleva el tablero?») no hace pertinente al conjunto. Los nombres del
+    equipo y del documento se excluyen con todos los pasajes.
     """
     texts = [item.content for item in context.items]
     names: list[str] = []
@@ -180,6 +192,6 @@ def off_topic(question: str, context: BuiltContext, *, drop_common: bool = True)
     if not terms:
         return False
     words = set()
-    for text in texts:
+    for text in texts if head is None else texts[:head]:
         words |= set(_WORD.findall(_fold(text)))
     return not any(_matches(t, words) for t in terms)

@@ -395,3 +395,75 @@ async def test_lexical_only_retrieval_does_not_take_the_gate(
     body = (await ask(seeded, "rodamiento prensa")).json()
     assert body["documents"]["status"] == "found"
     assert body["degradation"] is None
+
+
+# ---------------------------------------------------------------- I01.1
+
+
+_VOLTAGE = "¿Qué voltaje lleva el tablero de la prensa?"
+_UNRELATED = (
+    "El par de apriete de los tornillos de la tapa es de 45 N·m en seco.",
+    "El rodamiento lado motriz se lubrica cada 500 horas con grasa de litio.",
+    "Medir el descentramiento del eje con un comparador antes de montar la tapa.",
+)
+
+
+async def test_a_secondary_term_in_a_far_passage_does_not_make_weak_evidence_pertinent(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    # Falso positivo del lote I01: «tablero» solo aparecía en el pasaje 4 (seguridad).
+    container.document_retrieval = RecordingRetrieval(
+        mixed(*_UNRELATED, "Verificar ausencia de tensión en el tablero local.")
+    )
+    docs = (await ask(seeded, _VOLTAGE)).json()["documents"]
+    assert docs["status"] == "no_evidence"
+    assert docs["filtered_reason"] == "off_topic_evidence"
+    assert docs["passages"] == []
+
+
+async def test_the_topic_in_a_top_passage_keeps_weak_evidence(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(
+        mixed("El tablero local se alimenta a 440 V trifásico.", *_UNRELATED)
+    )
+    docs = (await ask(seeded, _VOLTAGE)).json()["documents"]
+    assert docs["status"] == "found"
+    assert docs["filtered_reason"] is None
+    assert len(docs["passages"]) == 4, "se conservan todos; la interfaz pliega los secundarios"
+
+
+async def test_without_a_published_bom_the_message_does_not_deny_the_documents(
+    seeded: httpx.AsyncClient,
+    container: Container,
+    knowledge: InMemoryKnowledgeRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def nothing_published(_asset_id: object) -> None:
+        return None
+
+    monkeypatch.setattr(knowledge, "get_published_version", nothing_published)
+    container.document_retrieval = RecordingRetrieval(passages(2))
+    body = (await ask(seeded, "¿cada cuánto se lubrica el rodamiento?")).json()
+    assert body["published"] is False
+    assert body["components"] == [] and body["failure_modes"] == []
+    assert "no tiene un BOM ni un AMEF publicados" in body["message"]
+    assert "Sí hay documentación publicada" in body["message"]
+    assert "no muestro nada" not in body["message"]
+
+    # Sin pasajes, el mensaje de siempre se conserva.
+    container.document_retrieval = RecordingRetrieval(make_evidence_set())
+    plain = (await ask(seeded, "¿cada cuánto se lubrica el rodamiento?")).json()
+    assert "no muestro nada" in plain["message"]
+
+
+async def test_no_bom_match_with_documents_says_both_things(
+    seeded: httpx.AsyncClient, container: Container
+) -> None:
+    container.document_retrieval = RecordingRetrieval(
+        passages(1, content="El manómetro del circuito auxiliar se calibra cada seis meses.")
+    )
+    body = (await ask(seeded, "¿cada cuánto se calibra el manómetro?")).json()
+    assert body["published"] is True and body["components"] == []
+    assert body["message"].startswith("No encontré ningún renglón del BOM ni del AMEF")
+    assert "Sí hay documentación publicada" in body["message"]

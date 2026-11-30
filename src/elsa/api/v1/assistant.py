@@ -435,7 +435,40 @@ def _build_message(
     )
 
 
+def _reconcile_message(response: AskResponse) -> None:
+    """El mensaje del BOM no puede negar lo que la documentación publicada sí trae (I01.1).
+
+    Sin BOM publicado, o sin coincidencias en él, el mensaje de siempre dice que no hay nada
+    que mostrar; si a la vez hay pasajes documentales, eso se contradice con lo que se ve
+    debajo. Se reescribe solo en ese caso, con plantilla fija y sin modelo.
+    """
+    documents = response.documents
+    if documents is None or documents.status != "found":
+        return
+    tail = (
+        "Sí hay documentación publicada relacionada con tu pregunta: los pasajes están debajo, "
+        "con su cita."
+    )
+    if not response.published:
+        response.message = (
+            f"{response.asset_name} no tiene un BOM ni un AMEF publicados, así que no hay "
+            f"componentes ni modos de falla que mostrar. {tail}"
+        )
+    elif (
+        not response.components
+        and not response.failure_modes
+        and (response.terms or response.codes)
+    ):
+        response.message = (
+            "No encontré ningún renglón del BOM ni del AMEF publicados que contenga "
+            f"{_quote(response.codes + response.terms)}. {tail}"
+        )
+
+
 _MAX_PASSAGES = 8
+_TOPIC_HEAD_PASSAGES = 3
+"""Pasajes mejor clasificados que deben tratar el tema con evidencia débil (I01.1). Son también
+los que la interfaz muestra primero; el resto queda plegado."""
 _MAX_EXCERPT_CHARS = 600
 _DOCUMENTS_FOUND = (
     "Pasajes de la documentación publicada que coinciden con tu pregunta. Son extractos "
@@ -596,7 +629,9 @@ def _not_pertinent(question: str, found: EvidenceSet) -> str | None:
     )
     if missing_identifiers(question, context):
         return "identifier_not_in_evidence"
-    if found.strength is EvidenceStrength.WEAK and off_topic(question, context, drop_common=False):
+    if found.strength is EvidenceStrength.WEAK and off_topic(
+        question, context, drop_common=False, head=_TOPIC_HEAD_PASSAGES
+    ):
         return "off_topic_evidence"
     return None
 
@@ -789,6 +824,7 @@ async def ask(
         settings,
         request_id,
     )
+    _reconcile_message(response)
     # ADR 0040: solo ante una solicitud explícita («Buscar material:»). Aditivo: no toca el
     # BOM, el AMEF, los documentos ni la consulta por código exacto, que sigue igual.
     search_detection = detect_material_search_request(payload.question)
