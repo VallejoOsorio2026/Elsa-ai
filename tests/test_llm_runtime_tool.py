@@ -131,6 +131,7 @@ async def test_health_fails_when_the_runtime_is_stopped(
         llm_backend=LLMBackend.LLAMA_CPP,
         llm_base_url=closed_port_url(),
         llm_timeout_seconds=2.0,
+        assistant_generation_timeout_seconds=2.0,
     )
     args = parse("health")
 
@@ -212,6 +213,7 @@ async def test_demo_reports_a_stopped_runtime_as_error_not_as_missing_evidence(
         llm_base_url=closed_port_url(),
         # Windows puede tardar más de 2 s en rechazar un puerto cerrado.
         llm_timeout_seconds=10.0,
+        assistant_generation_timeout_seconds=10.0,
     )
     args = parse("demo", "¿cada cuánto se lubrica?")
 
