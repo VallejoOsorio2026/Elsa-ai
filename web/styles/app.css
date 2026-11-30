@@ -505,6 +505,9 @@
 
 .chat-log > * { min-width: 0; }
 
+/* Una respuesta se muestra desde su inicio: que la barra superior fija no la tape. */
+.chat-log > .msg { scroll-margin-top: calc(var(--elsa-topbar-alto) + var(--elsa-espacio-2)); }
+
 .msg {
   min-width: 0;
   padding: var(--elsa-espacio-4) var(--elsa-espacio-6);
@@ -638,9 +641,14 @@
 
 /* --- Compositor ------------------------------------------------------ */
 
+/* Por encima del contenido que pasa por debajo (z-index explícito, bajo la barra
+ * superior), con un borde que marca dónde termina la conversación. */
 .composer {
   position: sticky;
   bottom: 0;
+  z-index: 15;
+  border-top: 1px solid var(--elsa-borde-suave);
+  box-shadow: 0 -8px 16px -8px rgb(0 0 0 / 0.45);
   background: var(--elsa-fondo);
   padding-top: var(--elsa-espacio-2);
   padding-bottom: var(--elsa-espacio-3);
