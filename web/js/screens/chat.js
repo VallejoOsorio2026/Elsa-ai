@@ -79,8 +79,19 @@ function renderLog(log) {
     log.append(buildIntro());
     return;
   }
-  for (const message of messages) log.append(buildMessage(message));
-  log.scrollTop = log.scrollHeight;
+  let last = null;
+  for (const message of messages) {
+    last = buildMessage(message);
+    log.append(last);
+  }
+  // La página es la que se desplaza, no el registro. Una respuesta se muestra desde su
+  // inicio (procedencia y avisos), no desde el final, que quedaría bajo el compositor.
+  const lastMessage = messages[messages.length - 1];
+  if (last && lastMessage.role !== 'user' && lastMessage.role !== 'pending') {
+    last.scrollIntoView({ block: 'start' });
+  } else {
+    window.scrollTo({ top: document.documentElement.scrollHeight });
+  }
 }
 
 function buildIntro() {
@@ -139,6 +150,10 @@ function buildAnswer({ answer, question }) {
   // parte, sin invalidar el resto (BOM, AMEF y Materiales siguen valiendo).
   if (answer.degradation) body.append(buildDegradation(answer.degradation, question));
 
+  // «Buscar material:» es una intención explícita (ADR 0040): los candidatos de
+  // Materiales van primero; documentos, BOM y AMEF siguen debajo, sin cambios.
+  if (answer.material_search) body.append(buildMaterialCandidates(answer.material_search));
+
   body.append(el('p', { text: answer.message }));
 
   if (answer.source) {
@@ -146,11 +161,6 @@ function buildAnswer({ answer, question }) {
   }
 
   if (answer.documents) body.append(buildDocuments(answer.documents));
-
-  // Nombre de campo PROPUESTO por B: el contrato A05 aún no transporta la
-  // búsqueda textual de Materiales (C03). Si A lo nombra de otra forma, se
-  // cambia solo aquí. Sin el campo, no se pinta nada.
-  if (answer.material_search) body.append(buildMaterialCandidates(answer.material_search));
 
   if (answer.components.length > 0) {
     body.append(buildComponents(answer.components));
@@ -287,13 +297,20 @@ function buildDocuments(documents) {
   }
   if (documents.message) section.append(el('p', { text: documents.message }));
 
+  // Los pasajes llegan en orden de pertinencia. Se muestran primero los mejor
+  // clasificados (los mismos que el backend exige que traten el tema, I01.1) y
+  // el resto queda plegado tras un botón: nada se oculta sin poder verlo.
+  const passages = documents.passages || [];
+  const first = passages.slice(0, VISIBLE_PASSAGES);
+  const rest = passages.slice(VISIBLE_PASSAGES);
   section.append(
     el(
       'ol',
       { class: 'source-list' },
-      (documents.passages || []).map((passage) => el('li', { class: 'source-item' }, buildPassage(passage))),
+      first.map((passage) => el('li', { class: 'source-item' }, buildPassage(passage))),
     ),
   );
+  if (rest.length > 0) section.append(buildMorePassages(rest, first.length));
   const queried = documents.channels_queried || [];
   if (queried.length > 0) {
     section.append(
@@ -304,6 +321,35 @@ function buildDocuments(documents) {
     );
   }
   return section;
+}
+
+const VISIBLE_PASSAGES = 3;
+let morePassagesId = 0;
+
+function buildMorePassages(rest, offset) {
+  morePassagesId += 1;
+  const listId = `more-passages-${morePassagesId}`;
+  const label = (open) =>
+    open ? 'Ocultar los pasajes adicionales' : `Ver ${rest.length} pasaje${rest.length === 1 ? '' : 's'} más`;
+  const list = el(
+    'ol',
+    { class: 'source-list', id: listId, start: String(offset + 1), hidden: true },
+    rest.map((passage) => el('li', { class: 'source-item' }, buildPassage(passage))),
+  );
+  const toggle = el('button', {
+    class: 'btn btn-secondary',
+    type: 'button',
+    'aria-expanded': 'false',
+    'aria-controls': listId,
+    text: label(false),
+    onClick: () => {
+      const open = list.hidden;
+      list.hidden = !open;
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.textContent = label(open);
+    },
+  });
+  return el('div', { class: 'stack-sm' }, [toggle, list]);
 }
 
 function channelLabel(channel) {
