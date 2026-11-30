@@ -39,6 +39,7 @@ from elsa.relay.protocol import (
     ErrorMessage,
     Heartbeat,
     Operation,
+    ReadParams,
     Register,
     Request,
     RequestState,
@@ -258,12 +259,17 @@ class RelayService:
 
     async def submit(
         self,
-        params: AskParams,
+        params: AskParams | ReadParams,
         user_access_token: SecretStr,
         *,
         request_id: UUID | None = None,
+        operation: Operation = Operation.ASSISTANT_ASK,
     ) -> Response | RelayFailure:
-        """Somete ``assistant.ask`` al nodo y espera su resultado.
+        """Somete una operación de la lista cerrada al nodo y espera su resultado.
+
+        Por defecto ``assistant.ask``; las lecturas de I01.2 (``identity.me`` y
+        ``assets.list``) llevan :class:`ReadParams`. La correspondencia la valida
+        :class:`Request`: una combinación incorrecta es ``INVALID_REQUEST``.
 
         - Nodo OFFLINE o capacidad agotada: falla de inmediato, sin cola.
         - Si quien espera es cancelado (el navegador se fue), la solicitud se
@@ -282,7 +288,7 @@ class RelayService:
 
         expires_at = now + timedelta(seconds=self._policy.request_ttl_seconds)
         rejected = self._validate_submission(
-            params, user_access_token, session.session_id, rid, now, expires_at
+            operation, params, user_access_token, session.session_id, rid, now, expires_at
         )
         if rejected is not None:
             return rejected
@@ -290,6 +296,7 @@ class RelayService:
         loop = asyncio.get_running_loop()
         entry = PendingRequest(
             request_id=rid,
+            operation=operation,
             params=params,
             user_access_token=user_access_token,
             created_at=now,
@@ -316,7 +323,8 @@ class RelayService:
 
     def _validate_submission(
         self,
-        params: AskParams,
+        operation: Operation,
+        params: AskParams | ReadParams,
         user_access_token: SecretStr,
         session_id: UUID,
         request_id: UUID,
@@ -337,7 +345,7 @@ class RelayService:
                 node_id=self._policy.node_id,
                 node_session_id=session_id,
                 request_id=request_id,
-                operation=Operation.ASSISTANT_ASK,
+                operation=operation,
                 params=params,
                 user_access_token=user_access_token,
                 created_at=now,
@@ -391,7 +399,7 @@ class RelayService:
             node_id=self._policy.node_id,
             node_session_id=session_id,
             request_id=entry.request_id,
-            operation=Operation.ASSISTANT_ASK,
+            operation=entry.operation,
             params=entry.params,
             user_access_token=token,
             created_at=entry.created_at,

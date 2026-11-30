@@ -28,6 +28,7 @@ from elsa.api.v1.assistant import router as assistant_router
 from elsa.api.v1.assistant_relay import router as assistant_relay_router
 from elsa.api.v1.contributions import router as contributions_router
 from elsa.api.v1.health import router as health_router
+from elsa.api.v1.identity_relay import router as identity_relay_router
 from elsa.api.v1.knowledge import router as knowledge_router
 from elsa.api.v1.me import router as me_router
 from elsa.api.v1.relay import router as relay_router
@@ -96,8 +97,15 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     app.add_middleware(RequestContextMiddleware)
 
     register_error_handlers(app)
+    relay_mode = settings.assistant_execution_mode is AssistantExecutionMode.RELAY
     app.include_router(health_router, prefix=API_V1_PREFIX)
-    app.include_router(me_router, prefix=API_V1_PREFIX)
+    # I01.2 (ADR 0041): en RELAY la identidad y los equipos efectivos los resuelve PC1, igual
+    # que las consultas. Un solo router por ruta: nunca hay respaldo con los permisos de Render.
+    if relay_mode:
+        app.include_router(identity_relay_router, prefix=API_V1_PREFIX)
+    else:
+        app.include_router(me_router, prefix=API_V1_PREFIX)
+        app.include_router(assets_router, prefix=API_V1_PREFIX)
     app.include_router(access_router, prefix=API_V1_PREFIX)
     app.include_router(admin_router, prefix=API_V1_PREFIX)
     app.include_router(knowledge_router, prefix=API_V1_PREFIX)
@@ -105,11 +113,10 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     app.include_router(session_router, prefix=API_V1_PREFIX)
     # Un solo router para la misma ruta (ADR 0033): en RELAY no existe la
     # ejecución local, ni siquiera como respaldo.
-    if settings.assistant_execution_mode is AssistantExecutionMode.RELAY:
+    if relay_mode:
         app.include_router(assistant_relay_router, prefix=API_V1_PREFIX)
     else:
         app.include_router(assistant_router, prefix=API_V1_PREFIX)
-    app.include_router(assets_router, prefix=API_V1_PREFIX)
     app.include_router(contributions_router, prefix=API_V1_PREFIX)
     # Fail-closed (ADR 0031): sin relay habilitado no existe ninguna ruta de nodo.
     if settings.relay_enabled:

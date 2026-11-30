@@ -147,7 +147,7 @@ async def test_end_to_end_with_simulated_node() -> None:
 
     request = await poll_request(service)
     assert request.node_session_id == SESSION_A
-    assert request.params.question == QUESTION
+    assert isinstance(request.params, AskParams) and request.params.question == QUESTION
     # El token llega al nodo por la representación de transporte, y solo ahí.
     assert request.to_wire_dict()["user_access_token"] == "synthetic-user-access-token"
 

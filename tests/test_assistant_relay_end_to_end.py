@@ -24,18 +24,21 @@ import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
 
-from elsa.adapters.fake_auth import ENGINEER_ID, FakeAuthAdapter
+from elsa.adapters.fake_auth import ENGINEER_ID, REVIEWER_ID, FakeAuthAdapter
+from elsa.adapters.fake_materials_identity import FakeMaterialsIdentityAdapter
 from elsa.adapters.memory_knowledge import InMemoryKnowledgeRepository
 from elsa.adapters.memory_permissions import InMemoryPermissionsRepository
 from elsa.agent.local_client import ElsaLocalClient
 from elsa.agent.relay_client import RelayClient
 from elsa.agent.runner import NodeAgent
+from elsa.api.v1.me import router as local_me_router
 from elsa.demo.seed import ASSET_CODE, DOMAIN, seed_demo_data
 from elsa.ports.auth import AuthenticatedUser
+from elsa.ports.materials_identity import MaterialsProfile
 from elsa.relay.auth import NODE_TOKEN_HEADER
 from elsa.relay.protocol import Register
 from tests.agent_fakes import LOCAL_BASE, NODE_ID, NODE_TOKEN, RELAY_BASE
-from tests.conftest import ENGINEER_TOKEN, auth_header, make_test_settings
+from tests.conftest import ENGINEER_TOKEN, REVIEWER_TOKEN, auth_header, make_test_settings
 from tests.test_api_assistant_relay import (
     LogLines,
     PublicApp,
@@ -71,6 +74,23 @@ _EXTRA_USER = AuthenticatedUser(
     session_id="00000000-0000-4000-8000-0000000000fe",
 )
 
+NO_ACCOUNT_TOKEN = "fake-token-no-elsa-account"
+"""Válido en ambos lados y con perfil en Materiales, pero sin cuenta en ELSA (I01.2)."""
+
+_NO_ACCOUNT_USER = AuthenticatedUser(
+    id="00000000-0000-4000-8000-0000000000ee",
+    email="no.account@example.test",
+    claims={"role": "engineer"},
+    session_id="00000000-0000-4000-8000-0000000000ed",
+)
+
+_REVIEWER = AuthenticatedUser(
+    id=REVIEWER_ID,
+    email="reviewer@example.test",
+    claims={"role": "reviewer"},
+    session_id="00000000-0000-4000-8000-0000000000b1",
+)
+
 
 # ---------------------------------------------------------------------
 # Las tres piezas
@@ -80,12 +100,25 @@ _EXTRA_USER = AuthenticatedUser(
 @pytest.fixture
 def auth_adapter() -> FakeAuthAdapter:
     """El de ELSA local (sustituye al de ``conftest``): conoce también al usuario sin perfil."""
-    return FakeAuthAdapter({ENGINEER_TOKEN: _ENGINEER, NO_PROFILE_TOKEN: _EXTRA_USER})
+    return FakeAuthAdapter(
+        {
+            ENGINEER_TOKEN: _ENGINEER,
+            NO_PROFILE_TOKEN: _EXTRA_USER,
+            NO_ACCOUNT_TOKEN: _NO_ACCOUNT_USER,
+            REVIEWER_TOKEN: _REVIEWER,
+        }
+    )
 
 
 def _public_auth() -> FakeAuthAdapter:
     return FakeAuthAdapter(
-        {ENGINEER_TOKEN: _ENGINEER, NO_PROFILE_TOKEN: _EXTRA_USER, PUBLIC_ONLY_TOKEN: _ENGINEER}
+        {
+            ENGINEER_TOKEN: _ENGINEER,
+            NO_PROFILE_TOKEN: _EXTRA_USER,
+            PUBLIC_ONLY_TOKEN: _ENGINEER,
+            NO_ACCOUNT_TOKEN: _NO_ACCOUNT_USER,
+            REVIEWER_TOKEN: _REVIEWER,
+        }
     )
 
 
@@ -532,3 +565,302 @@ async def test_logs_correlate_render_relay_and_pc1_without_sensitive_data(
         result_text,
     ):
         assert secret not in text, f"{secret!r} leaked into the logs"
+
+
+# ---------------------------------------------------------------------
+# I01.2: identidad y equipos efectivos por el relay (ADR 0041)
+# ---------------------------------------------------------------------
+
+ME_PATH = "/api/v1/me"
+ASSETS_PATH = "/api/v1/assets"
+
+
+def _local_reads(to_local: Recording) -> list[httpx.Request]:
+    return [r for r in to_local.sent if r.url.path in (ME_PATH, ASSETS_PATH)]
+
+
+async def _get(
+    user: httpx.AsyncClient, path: str, token: str | None = ENGINEER_TOKEN, **headers: str
+) -> httpx.Response:
+    auth = auth_header(token) if token is not None else {}
+    return await asyncio.wait_for(user.get(path, headers={**auth, **headers}), 10)
+
+
+async def test_original_defect_render_has_no_elsa_accounts_so_local_me_rejects_everyone() -> None:
+    """Reproduce U2 (29/11/2026): en RELAY, el /me LOCAL resolvía la cuenta con los permisos
+    de Render, vacíos, y rechazaba a un usuario legítimo con 403 elsa_access_denied."""
+    from elsa.api.errors import register_error_handlers
+    from elsa.container import Container
+    from tests.test_api_assistant_relay import relay_settings
+
+    settings = relay_settings()
+    container = Container(
+        settings,
+        auth=_public_auth(),
+        materials_identity=FakeMaterialsIdentityAdapter(
+            {
+                ENGINEER_ID: MaterialsProfile(
+                    user_id=ENGINEER_ID, display_name="Ingeniero", is_active=True
+                )
+            }
+        ),
+        permissions=InMemoryPermissionsRepository(),  # Render: sin cuentas sembradas
+        knowledge=InMemoryKnowledgeRepository(),
+    )
+    old = FastAPI()
+    register_error_handlers(old)
+    old.state.settings = settings
+    old.state.container = container
+    old.include_router(local_me_router, prefix="/api/v1")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=old), base_url="https://render.test"
+    ) as browser:
+        response = await browser.get(ME_PATH, headers=auth_header(ENGINEER_TOKEN))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "elsa_access_denied"
+
+
+async def test_remote_login_loads_assets_and_asks_with_pc1_as_the_authority(
+    public: PublicApp, agent: NodeAgent, user: httpx.AsyncClient, to_local: Recording
+) -> None:
+    me = await _get(user, ME_PATH)
+    assets = await _get(user, ASSETS_PATH)
+    answer = await _ask(user)
+
+    assert me.status_code == 200
+    body = me.json()
+    assert body["external_user_id"] == ENGINEER_ID
+    assert body["is_active"] is True and body["is_admin"] is False
+    assert body["scopes"] == [{"domain": DOMAIN, "equipment": ASSET_CODE}]
+    assert assets.status_code == 200
+    assert [a["code"] for a in assets.json()] == [ASSET_CODE]
+    assert answer.status_code == 200
+    # Render no tocó permisos, conocimiento ni Materiales: todo lo decidió PC1.
+    assert public.local_work() == []
+    reads = _local_reads(to_local)
+    assert [(r.method, r.url.path) for r in reads] == [("GET", ME_PATH), ("GET", ASSETS_PATH)]
+    for sent in reads:
+        assert sent.headers["authorization"] == f"Bearer {ENGINEER_TOKEN}"
+        assert sent.headers["x-elsa-relay-hop"] == "1"
+        assert sent.url.query == b""
+        assert sent.content == b""
+
+
+async def test_a_valid_identity_without_an_elsa_account_is_rejected_by_pc1(
+    agent: NodeAgent,
+    user: httpx.AsyncClient,
+    materials_identity: FakeMaterialsIdentityAdapter,
+) -> None:
+    materials_identity.set_profile(
+        MaterialsProfile(user_id=_NO_ACCOUNT_USER.id, display_name="Sin cuenta", is_active=True)
+    )
+    response = await _get(user, ME_PATH, NO_ACCOUNT_TOKEN)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "elsa_access_denied"
+
+
+async def test_an_identity_disabled_in_materials_is_rejected_by_pc1(
+    agent: NodeAgent, user: httpx.AsyncClient
+) -> None:
+    response = await _get(user, ME_PATH, NO_PROFILE_TOKEN)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "account_disabled"
+
+
+async def test_a_disabled_elsa_account_is_rejected(
+    agent: NodeAgent, user: httpx.AsyncClient, permissions: InMemoryPermissionsRepository
+) -> None:
+    await permissions.set_account_active(subject=ENGINEER_ID, is_active=False, actor="test")
+    response = await _get(user, ME_PATH)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "elsa_access_denied"
+
+
+async def test_revoking_a_permission_after_login_blocks_the_next_question(
+    agent: NodeAgent, user: httpx.AsyncClient, permissions: InMemoryPermissionsRepository
+) -> None:
+    assert (await _get(user, ME_PATH)).status_code == 200
+    await permissions.revoke_permission(
+        subject=ENGINEER_ID, domain=DOMAIN, equipment=ASSET_CODE, actor="test"
+    )
+
+    after = await _ask(user)
+    assets = await _get(user, ASSETS_PATH)
+
+    assert after.status_code == 403
+    assert after.json()["error"]["code"] == "insufficient_permissions"
+    assert assets.status_code == 200 and assets.json() == []
+
+
+@pytest.mark.parametrize("token", [None, "fake-token-nobody"])
+async def test_a_missing_or_invalid_token_is_401_and_never_reaches_pc1(
+    agent: NodeAgent, user: httpx.AsyncClient, to_local: Recording, token: str | None
+) -> None:
+    for path in (ME_PATH, ASSETS_PATH):
+        response = await _get(user, path, token)
+        assert response.status_code == 401
+    assert _local_reads(to_local) == []
+
+
+async def test_the_browser_cannot_choose_identity_scopes_or_roles(
+    agent: NodeAgent, user: httpx.AsyncClient, to_local: Recording
+) -> None:
+    response = await _get(
+        user,
+        f"{ME_PATH}?external_user_id={REVIEWER_ID}&is_admin=true&scopes=mantenimiento",
+        **{"X-Elsa-Scope": "mantenimiento", "X-Elsa-Admin": "true"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["external_user_id"] == ENGINEER_ID and body["is_admin"] is False
+    [sent] = _local_reads(to_local)
+    assert sent.url.query == b""
+    assert "x-elsa-scope" not in sent.headers and "x-elsa-admin" not in sent.headers
+
+
+async def test_without_pc1_login_fails_explicitly_and_grants_nothing(
+    public: PublicApp, user: httpx.AsyncClient, to_local: Recording
+) -> None:
+    for path in (ME_PATH, ASSETS_PATH):
+        response = await _get(user, path)
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "local_node_unavailable"
+    assert public.local_work() == [], "no local fallback with Render's permissions"
+    assert _local_reads(to_local) == []
+
+
+async def test_a_relay_hop_on_the_identity_routes_is_rejected(
+    agent: NodeAgent, user: httpx.AsyncClient, to_local: Recording
+) -> None:
+    response = await _get(user, ME_PATH, **{"X-Elsa-Relay-Hop": "1"})
+
+    assert response.status_code == 503
+    assert _local_reads(to_local) == []
+
+
+async def test_a_node_answer_for_another_user_is_discarded(
+    agent: NodeAgent, user: httpx.AsyncClient, to_local: Recording
+) -> None:
+    foreign = {
+        "external_user_id": REVIEWER_ID,
+        "display_name": "Otro",
+        "is_active": True,
+        "is_admin": True,
+        "scopes": [{"domain": DOMAIN, "equipment": None}],
+    }
+    to_local.replace = lambda _request: httpx.Response(200, json=foreign)
+    response = await _get(user, ME_PATH)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "local_node_invalid_response"
+    assert REVIEWER_ID not in response.text
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "code"),
+    [
+        # Render lo descarta al validar el contrato.
+        (ME_PATH, {"external_user_id": ENGINEER_ID}, "local_node_invalid_response"),
+        (ASSETS_PATH, [{"code": 1, "name": "x", "domain": DOMAIN}], "local_node_invalid_response"),
+        # El agente ya lo rechaza en PC1: /assets no devolvió una lista.
+        (ASSETS_PATH, {"assets": "not-a-list"}, "local_node_error"),
+    ],
+)
+async def test_a_malformed_node_answer_never_reaches_the_user(
+    agent: NodeAgent,
+    user: httpx.AsyncClient,
+    to_local: Recording,
+    path: str,
+    payload: object,
+    code: str,
+) -> None:
+    to_local.replace = lambda _request: httpx.Response(200, json=payload)
+    response = await _get(user, path)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == code
+
+
+async def test_concurrent_logins_never_mix_identities(
+    agent: NodeAgent, user: httpx.AsyncClient
+) -> None:
+    engineer, reviewer = await asyncio.gather(
+        _get(user, ME_PATH, ENGINEER_TOKEN), _get(user, ME_PATH, REVIEWER_TOKEN)
+    )
+
+    assert engineer.json()["external_user_id"] == ENGINEER_ID
+    assert reviewer.json()["external_user_id"] == REVIEWER_ID
+
+
+async def test_a_slow_pc1_login_ends_in_a_timeout(
+    public: PublicApp, user: httpx.AsyncClient, to_render: Recording, to_local: Recording
+) -> None:
+    gate = asyncio.Event()
+
+    async def never(_request: httpx.Request) -> None:
+        await gate.wait()
+
+    to_local.before = never
+    node = NodeAgent(
+        node_id=NODE_ID,
+        relay=RelayClient(
+            RELAY_BASE, SecretStr(NODE_TOKEN), poll_timeout_seconds=2.0, transport=to_render
+        ),
+        local=ElsaLocalClient(LOCAL_BASE, transport=to_local),
+        local_timeout_seconds=0.3,
+        min_empty_poll_seconds=0.01,
+    )
+    task = asyncio.create_task(node.run())
+    try:
+        await _until(public.relay.is_online)
+        response = await _get(user, ME_PATH)
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "local_node_timeout"
+        assert public.relay.store.pending_count == 0
+    finally:
+        gate.set()
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+async def test_identity_logs_carry_no_token(
+    agent: NodeAgent, user: httpx.AsyncClient, logs: LogLines
+) -> None:
+    assert (await _get(user, ME_PATH)).status_code == 200
+    assert logs.events("identity_relayed")
+    text = logs.text()
+    for secret in (ENGINEER_TOKEN, NODE_TOKEN, "Bearer"):
+        assert secret not in text
+
+
+async def test_the_agent_only_reads_fixed_paths() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from elsa.relay.protocol import AskParams, Operation
+    from elsa.relay.protocol import Request as RelayRequest
+
+    now = datetime.now(tz=UTC)
+    ask = RelayRequest(
+        node_id=NODE_ID,
+        node_session_id=uuid4(),
+        request_id=uuid4(),
+        operation=Operation.ASSISTANT_ASK,
+        params=AskParams(domain=DOMAIN, asset=ASSET_CODE, question="q"),
+        user_access_token=SecretStr("t"),
+        created_at=now,
+        expires_at=now + timedelta(seconds=30),
+    )
+    client = ElsaLocalClient(
+        LOCAL_BASE, transport=httpx.MockTransport(lambda r: httpx.Response(500))
+    )
+    try:
+        outcome = await client.read(ask, deadline=asyncio.get_running_loop().time() + 5)
+    finally:
+        await client.aclose()
+    assert getattr(outcome, "detail", None) == "agent:operation_not_allowed"

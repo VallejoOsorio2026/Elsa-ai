@@ -62,6 +62,11 @@ def _request(**overrides: Any) -> Request:
     return Request.model_validate(_request_data(**overrides))
 
 
+def _ask(request: Request) -> AskParams:
+    assert isinstance(request.params, AskParams)
+    return request.params
+
+
 # --- Versionado -----------------------------------------------------------
 
 
@@ -187,15 +192,46 @@ def test_message_type_values_match_the_enum() -> None:
 # --- Operaciones ----------------------------------------------------------
 
 
-def test_assistant_ask_is_the_only_operation() -> None:
-    assert {op.value for op in Operation} == {"assistant.ask"}
+def test_the_operation_list_is_closed() -> None:
+    # I01.2 (ADR 0041): dos lecturas sin parámetros se suman a assistant.ask. Nada más.
+    assert {op.value for op in Operation} == {"assistant.ask", "identity.me", "assets.list"}
+    assert protocol.READ_OPERATIONS == {Operation.IDENTITY_ME, Operation.ASSETS_LIST}
     assert _request().operation is Operation.ASSISTANT_ASK
 
 
-@pytest.mark.parametrize("operation", ["assistant.understanding", "GET /api/v1/me", "", "exec"])
+@pytest.mark.parametrize(
+    "operation", ["assistant.understanding", "GET /api/v1/me", "", "exec", "admin.grant"]
+)
 def test_arbitrary_operations_are_rejected(operation: str) -> None:
     with pytest.raises(ValidationError):
         _request(operation=operation)
+
+
+@pytest.mark.parametrize("operation", ["identity.me", "assets.list"])
+def test_read_operations_take_no_parameters(operation: str) -> None:
+    request = _request(operation=operation, params={})
+    assert request.operation.value == operation
+    assert request.params.model_dump() == {}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"domain": "mantenimiento"},  # ni filtros
+        {"user": "otro"},  # ni identidad elegida por Render
+        {"path": "/api/v1/admin"},  # ni rutas
+        {"domain": "mantenimiento", "asset": "x", "question": "q"},  # ni parámetros de ask
+    ],
+)
+@pytest.mark.parametrize("operation", ["identity.me", "assets.list"])
+def test_read_operations_reject_any_parameter(operation: str, params: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        _request(operation=operation, params=params)
+
+
+def test_assistant_ask_requires_its_own_parameters() -> None:
+    with pytest.raises(ValidationError):
+        _request(operation="assistant.ask", params={})
 
 
 # --- Token del usuario ----------------------------------------------------
@@ -352,7 +388,7 @@ def test_question_bounds_are_enforced_exactly() -> None:
     def params(question: str) -> dict[str, Any]:
         return {"domain": "d", "asset": "a", "question": question}
 
-    assert _request(params=params("q")).params.question == "q"
+    assert _ask(_request(params=params("q"))).question == "q"
     assert _request(params=params("q" * 2000))
     for bad in ["", "q" * 2001]:
         with pytest.raises(ValidationError):
@@ -362,7 +398,7 @@ def test_question_bounds_are_enforced_exactly() -> None:
 def test_domain_and_asset_only_need_to_be_non_empty() -> None:
     # El endpoint actual no impone charset a la ruta: el contrato no inventa uno.
     odd = {"domain": "Mantenimiento ", "asset": "Tampella-01", "question": "q"}
-    assert _request(params=odd).params.asset == "Tampella-01"
+    assert _ask(_request(params=odd)).asset == "Tampella-01"
     for field in ("domain", "asset"):
         with pytest.raises(ValidationError):
             _request(params={**odd, field: ""})
@@ -373,7 +409,7 @@ def test_attachments_carry_only_declared_metadata() -> None:
     request = _request(
         params={"domain": "d", "asset": "a", "question": "q", "attachments": [attachment]}
     )
-    assert request.params.attachments[0].byte_size == 1024
+    assert _ask(request).attachments[0].byte_size == 1024
     for bad in [
         {**attachment, "content": "AAAA"},
         {**attachment, "byte_size": -1},

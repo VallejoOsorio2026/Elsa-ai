@@ -54,6 +54,8 @@ from elsa.agent.local_client import (
 )
 from elsa.agent.relay_client import PollReply, RelayClient, RelayOutcome, encode_message
 from elsa.relay.protocol import (
+    READ_OPERATIONS,
+    AskParams,
     Cancel,
     ErrorCode,
     ErrorMessage,
@@ -387,11 +389,13 @@ class NodeAgent:
             self._log("request_expired_on_arrival", level=logging.WARNING, request_id=rid)
             self._reply_error(request, ErrorCode.TIMEOUT, "agent:expired_before_execution")
             return
-        try:
-            build_ask_path(request.params.domain, request.params.asset)
-        except UnsafePathSegmentError:
-            self._reply_error(request, ErrorCode.INVALID_REQUEST, "agent:invalid_path_segment")
-            return
+        params = request.params
+        if isinstance(params, AskParams):
+            try:
+                build_ask_path(params.domain, params.asset)
+            except UnsafePathSegmentError:
+                self._reply_error(request, ErrorCode.INVALID_REQUEST, "agent:invalid_path_segment")
+                return
         if len(self._jobs) >= self._capacity:
             self._reply_error(request, ErrorCode.LOCAL_UNAVAILABLE, "agent:busy")
             return
@@ -468,6 +472,8 @@ class NodeAgent:
             return LocalFailure(ErrorCode.TIMEOUT, "agent:expired_before_execution")
         deadline = asyncio.get_running_loop().time() + min(self._local_timeout, remaining)
         try:
+            if request.operation in READ_OPERATIONS:
+                return await self._local.read(request, deadline=deadline)
             return await self._local.ask(request, deadline=deadline)
         except asyncio.CancelledError:
             raise

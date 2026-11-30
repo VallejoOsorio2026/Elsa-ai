@@ -80,6 +80,11 @@ _BY_DETAIL: dict[ErrorCode, dict[str, _Row]] = {
             "insufficient_permissions",
             "Access to this scope is not allowed.",
         ),
+        "local:elsa_access_denied": (
+            status.HTTP_403_FORBIDDEN,
+            "elsa_access_denied",
+            "This user has no active ELSA account.",
+        ),
     },
     ErrorCode.INVALID_REQUEST: {
         "local:asset_not_found": (
@@ -118,6 +123,11 @@ _BY_DETAIL: dict[ErrorCode, dict[str, _Row]] = {
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "knowledge_store_unavailable",
             "The knowledge store is temporarily unavailable.",
+        ),
+        "local:permissions_store_unavailable": (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "permissions_store_unavailable",
+            "The authorization store is temporarily unavailable.",
         ),
     },
 }
