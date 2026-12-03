@@ -156,6 +156,25 @@ function buildIdentitySection(context, trySignIn) {
     ],
   );
 
+  const login = context?.identity_login;
+  if (login && login.auth_url && login.publishable_key) {
+    // I01.3 (ADR 0042): correo y contraseña contra el Supabase Auth de Materiales,
+    // directamente desde el navegador. La contraseña nunca va a ELSA y no se guarda.
+    section.append(
+      notice(
+        'info',
+        'Entra con tu cuenta del Asistente de Materiales. ELSA comprueba después esa sesión y ' +
+          'aplica sus propios permisos; no recibe ni guarda tu contraseña.',
+      ),
+      buildPasswordForm(login, trySignIn),
+      el('details', { class: 'stack-sm' }, [
+        el('summary', { text: 'Usar un token de sesión' }),
+        form,
+      ]),
+    );
+    return section;
+  }
+
   section.append(
     notice(
       'info',
@@ -166,4 +185,68 @@ function buildIdentitySection(context, trySignIn) {
     form,
   );
   return section;
+}
+
+/** Errores del proveedor de identidad, sin repetir su texto (puede variar o filtrar detalles). */
+export function passwordSignInError(status) {
+  if (status === 0) return 'No se pudo contactar con el servicio de identidad. Revisa la conexión.';
+  if (status === 400 || status === 401) return 'Correo o contraseña incorrectos.';
+  if (status === 429) return 'Demasiados intentos. Espera un momento y vuelve a intentarlo.';
+  return 'El servicio de identidad no está disponible en este momento. Vuelve a intentarlo más tarde.';
+}
+
+function buildPasswordForm(login, trySignIn) {
+  const feedback = el('div');
+  const email = el('input', { type: 'email', id: 'login-email', autocomplete: 'username', required: true });
+  const password = el('input', {
+    type: 'password',
+    id: 'login-password',
+    autocomplete: 'current-password',
+    required: true,
+  });
+  const button = el('button', { class: 'btn btn-primary btn-block', type: 'submit', text: 'Entrar' });
+  const form = el(
+    'form',
+    {
+      class: 'stack-sm',
+      onSubmit: async (event) => {
+        event.preventDefault();
+        feedback.replaceChildren();
+        button.disabled = true;
+        let token = null;
+        try {
+          let response;
+          try {
+            response = await fetch(`${login.auth_url}/token?grant_type=password`, {
+              method: 'POST',
+              headers: { apikey: login.publishable_key, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: email.value.trim(), password: password.value }),
+            });
+          } catch {
+            response = null;
+          }
+          if (response && response.ok) {
+            const data = await response.json().catch(() => null);
+            token = data && typeof data.access_token === 'string' ? data.access_token : null;
+          }
+          if (!token) feedback.replaceChildren(notice('error', passwordSignInError(response ? response.status : 0)));
+        } finally {
+          // La contraseña no se conserva ni un instante más de lo necesario.
+          password.value = '';
+          button.disabled = false;
+        }
+        // ELSA valida la sesión con /me (y sus permisos) igual que con un token pegado.
+        if (token) await trySignIn(token, button);
+      },
+    },
+    [
+      el('label', { for: 'login-email', text: 'Correo' }),
+      email,
+      el('label', { for: 'login-password', text: 'Contraseña' }),
+      password,
+      button,
+      feedback,
+    ],
+  );
+  return form;
 }
