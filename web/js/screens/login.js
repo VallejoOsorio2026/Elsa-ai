@@ -35,14 +35,7 @@ export function renderLogin({ onSignedIn }) {
       return;
     } catch (error) {
       setToken(null);
-      const message =
-        error.status === 403
-          ? 'Esa identidad es válida, pero no tiene una cuenta activa en ELSA. ' +
-            'Un administrador debe habilitarla.'
-          : error.status === 401
-            ? 'El token no es válido o ha caducado.'
-            : error.message;
-      feedback.replaceChildren(notice('error', message));
+      feedback.replaceChildren(notice('error', signInError(error)));
     } finally {
       if (button) button.disabled = false;
     }
@@ -70,6 +63,40 @@ export function renderLogin({ onSignedIn }) {
     el('header', { class: 'login-header' }, [brandLogo({ width: 132, dark: true })]),
     el('div', { class: 'login-main' }, [panel]),
   ]);
+}
+
+/**
+ * Mensaje de un inicio de sesión fallido (I01.2). Se decide por el código estable del
+ * backend, no solo por el estado HTTP: un 503 porque PC1 no responde NUNCA se presenta
+ * como una cuenta deshabilitada, y viceversa.
+ */
+const SIGN_IN_ERRORS = {
+  elsa_access_denied:
+    'Esa identidad es válida, pero no tiene una cuenta activa en ELSA. Un administrador debe habilitarla.',
+  account_disabled: 'Esa identidad no está habilitada en Materiales.',
+  local_node_unavailable:
+    'ELSA local no está disponible en este momento, así que tu acceso no se ha podido comprobar. ' +
+    'Vuelve a intentarlo más tarde.',
+  local_node_timeout: 'ELSA local no respondió a tiempo. Puedes volver a intentarlo.',
+  local_node_invalid_response:
+    'ELSA local devolvió una respuesta no válida y no se ha usado. Vuelve a intentarlo más tarde.',
+  local_node_error: 'ELSA local no pudo completar la comprobación. Vuelve a intentarlo más tarde.',
+  request_cancelled: 'La comprobación se canceló antes de terminar. Vuelve a intentarlo.',
+  identity_provider_unavailable:
+    'El proveedor de identidad no responde en este momento. Vuelve a intentarlo más tarde.',
+  permissions_store_unavailable:
+    'Los permisos de ELSA no se pueden consultar en este momento. Vuelve a intentarlo más tarde.',
+  too_many_requests: 'Demasiadas solicitudes seguidas. Espera unos segundos y vuelve a intentarlo.',
+  network_error: 'No se pudo contactar con el servidor. Revisa la conexión y vuelve a intentarlo.',
+};
+
+function signInError(error) {
+  if (SIGN_IN_ERRORS[error.code]) return SIGN_IN_ERRORS[error.code];
+  if (error.status === 401) return 'El token no es válido o ha caducado.';
+  if (error.status === 403) return 'Esta identidad no tiene acceso permitido en ELSA.';
+  if (error.status === 429) return SIGN_IN_ERRORS.too_many_requests;
+  if (error.status >= 500) return 'El servicio no está disponible en este momento. Vuelve a intentarlo más tarde.';
+  return error.message;
 }
 
 function buildIdentitySection(context, trySignIn) {

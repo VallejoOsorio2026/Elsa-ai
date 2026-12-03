@@ -58,6 +58,7 @@ __all__ = [
     "ERROR_DETAIL_MAX_LENGTH",
     "NODE_ID_PATTERN",
     "PROTOCOL_VERSION",
+    "READ_OPERATIONS",
     "AskParams",
     "AttachmentMeta",
     "Cancel",
@@ -70,6 +71,7 @@ __all__ = [
     "NodeId",
     "Operation",
     "ProtocolModel",
+    "ReadParams",
     "Register",
     "Request",
     "RequestState",
@@ -121,6 +123,17 @@ class Operation(StrEnum):
     """
 
     ASSISTANT_ASK = "assistant.ask"
+    IDENTITY_ME = "identity.me"
+    """``GET /api/v1/me`` en PC1 (I01.2): identidad y permisos efectivos según ELSA local.
+    Solo lectura, sin parámetros."""
+    ASSETS_LIST = "assets.list"
+    """``GET /api/v1/assets`` en PC1 (I01.2): equipos que la persona puede consultar.
+    Solo lectura, sin parámetros."""
+
+
+READ_OPERATIONS = frozenset({Operation.IDENTITY_ME, Operation.ASSETS_LIST})
+"""Operaciones de solo lectura y sin parámetros. Las resuelve PC1 con la misma cadena de
+autorización que en modo LOCAL; Render no decide ningún permiso (ADR 0041)."""
 
 
 class ErrorCode(StrEnum):
@@ -294,18 +307,29 @@ class AskParams(_ClosedModel):
     attachments: list[AttachmentMeta] = Field(default_factory=list)
 
 
+class ReadParams(_ClosedModel):
+    """Parámetros de una operación de lectura (:data:`READ_OPERATIONS`): **ninguno**.
+
+    Cerrado: cualquier campo se rechaza. Render no puede elegir usuario, alcance ni filtro;
+    el resultado depende solo del token del usuario, que PC1 valida.
+    """
+
+
 class Request(_NodeScoped):
     """Solicitud ejecutable. Render → PC1.
 
     Entrega **at-most-once** por ``request_id`` dentro de la sesión activa del
     nodo: tras ``dispatched`` no se reenvía, y una desconexión con la solicitud
     en vuelo termina como fallo explícito, nunca como reejecución.
+
+    ``params`` debe corresponder a ``operation``: :class:`AskParams` para
+    ``assistant.ask`` y :class:`ReadParams` (vacío) para las lecturas.
     """
 
     message_type: Literal[MessageType.REQUEST] = MessageType.REQUEST
     request_id: UUID
-    operation: Literal[Operation.ASSISTANT_ASK]
-    params: AskParams
+    operation: Operation
+    params: AskParams | ReadParams
     user_access_token: SecretStr = Field(min_length=1)
     """Credencial **temporal** del usuario, opaca para el protocolo. No es la
     credencial del nodo. Enmascarada en ``repr``/``str``/``model_dump``."""
@@ -316,6 +340,13 @@ class Request(_NodeScoped):
     def _expires_after_created(self) -> Request:
         if self.expires_at <= self.created_at:
             raise ValueError("expires_at must be later than created_at")
+        return self
+
+    @model_validator(mode="after")
+    def _params_match_operation(self) -> Request:
+        expected = AskParams if self.operation is Operation.ASSISTANT_ASK else ReadParams
+        if type(self.params) is not expected:
+            raise ValueError("params do not match the operation")
         return self
 
     def to_wire_dict(self) -> dict[str, JsonValue]:

@@ -39,6 +39,8 @@ from pydantic import SecretStr
 from elsa.relay.protocol import (
     AskParams,
     ErrorCode,
+    Operation,
+    ReadParams,
     RequestState,
     Response,
     can_transition,
@@ -85,7 +87,7 @@ class NodeSession:
 @dataclass(eq=False)
 class PendingRequest:
     request_id: UUID
-    params: AskParams
+    params: AskParams | ReadParams
     user_access_token: SecretStr | None
     created_at: datetime
     expires_at: datetime
@@ -95,6 +97,8 @@ class PendingRequest:
     session_id: UUID | None = None
     """``None`` mientras está en cola; la sesión activa al despacharla."""
     dispatched_at: datetime | None = None
+    operation: Operation = Operation.ASSISTANT_ASK
+    """Operación de la lista cerrada que se pidió (I01.2). Las lecturas llevan `ReadParams`."""
 
 
 class InMemoryRelayStore:

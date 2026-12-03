@@ -41,6 +41,7 @@ from elsa.ports.materials_identity import MaterialsIdentityPort
 from elsa.ports.permissions import PermissionsRepositoryPort
 from elsa.relay.auth import NODE_TOKEN_HEADER, hash_node_token
 from elsa.relay.protocol import (
+    AskParams,
     Cancel,
     ErrorCode,
     ErrorMessage,
@@ -371,6 +372,7 @@ async def test_the_node_answer_reaches_the_user_and_nothing_runs_here(
 
     assert response.status_code == 200
     assert response.json() == expected
+    assert isinstance(request.params, AskParams)
     assert request.params.domain == DOMAIN
     assert request.params.asset == ASSET
     assert request.params.question == QUESTION

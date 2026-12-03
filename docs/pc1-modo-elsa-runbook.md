@@ -176,3 +176,16 @@ carpeta, `state.json` es el estado del supervisor (sin secretos); no lo edite.
 - No arranque ELSA o el agente a mano mientras el Modo ELSA está en marcha.
 - No interprete «EN MARCHA» como «conectado a Render»: la conexión no se
   verifica en este piloto.
+
+## 10. Ventana de acceso remoto (U2)
+
+Una validación remota temporal (Render en modo relay, PC1 solo como servidor y la interfaz desde otro computador) se
+ejecuta con el script versionado `scripts\u2\run-u2-pc1.ps1`, nunca a mano. Ese script genera la credencial nueva
+del nodo, comprueba Render, arranca y detiene el Modo ELSA, vigila la RAM y guía la restauración de la configuración
+segura. Su veredicto solo es `SATISFACTORIA` (exit 0) si se aprueban todos los controles obligatorios.
+
+- **Procedimiento y acciones del operador:** `docs/i01-2-autorizacion-remota-y-cierre-u2.md`, §10.
+- **Inicio de sesión y equipos en remoto:** los resuelve PC1 ([ADR 0041](adr/0041-identidad-y-equipos-efectivos-por-el-relay.md)).
+  Si PC1 no está en marcha, el inicio de sesión remoto falla con «ELSA local no disponible», nunca con «cuenta
+  deshabilitada».
+- **Orden de actualización:** primero PC1 (`git pull` en `main`), después Render.
