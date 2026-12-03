@@ -123,7 +123,27 @@ function Invoke-Status([string]$Method, [string]$Url, [string]$Body = $null) {
         return @{ code = $code; text = '' }
     }
 }
-# Parada operativa ANTES de la ventana funcional (precondiciones, gates). Exit 1.
+# Registro EFECTIVO del nodo en el log ACTUAL del agente: una linea JSON con event/message = node_registered, el node_id
+# esperado y una fecha no anterior al arranque de esta ventana (margen de 5 s por relojes). Lineas ilegibles se ignoran.
+function Test-NodeRegistered([string]$Path, [string]$Node, [datetime]$SinceUtc) {
+    if (-not (Test-Path $Path)) { return $false }
+    try {
+        $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        try { $reader = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8); $text = $reader.ReadToEnd() } finally { $fs.Dispose() }
+    } catch { return $false }
+    foreach ($line in ($text -split '\r?\n')) {
+        if (-not $line.Contains('node_registered')) { continue }
+        try { $entry = $line | ConvertFrom-Json } catch { continue }
+        $names = @($entry.PSObject.Properties.Name)
+        $evName = $(if ($names -contains 'event') { [string]$entry.event } elseif ($names -contains 'message') { [string]$entry.message } else { '' })
+        if ($evName -ne 'node_registered') { continue }
+        if (-not ($names -contains 'node_id') -or [string]$entry.node_id -ne $Node) { continue }
+        if (-not ($names -contains 'timestamp')) { continue }
+        try { $when = [DateTimeOffset]::Parse([string]$entry.timestamp, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime } catch { continue }
+        if ($when -ge $SinceUtc.AddSeconds(-5)) { return $true }
+    }
+    return $false
+}# Parada operativa ANTES de la ventana funcional (precondiciones, gates). Exit 1.
 function Stop-U2([string]$Reason) {
     Clear-Secrets
     if ($Script:NodeStarted) { $Summary.stopped_ok = Stop-ElsaNode; Write-Log "Modo ELSA detenido: $($Summary.stopped_ok)" $(if ($Summary.stopped_ok) { 'PASS' } else { 'FAIL' }) }
@@ -234,7 +254,9 @@ Write-Log "PC1 solo servidor: sin navegador ni Claude; RAM $(Get-AvailMB) MB" 'P
 try {
     # 6. Modo ELSA semantico + agente; el token solo por entorno
     $agentLog = Join-Path $env:LOCALAPPDATA 'ELSA\mode\logs\agent.log'
-    $agentLogOffset = $(if (Test-Path $agentLog) { (Get-Item $agentLog).Length } else { 0 })
+    # rotate_logs() mueve el log anterior a agent.prev.log y el nuevo se abre en 'wb': el log actual es solo de esta
+    # ejecucion. Se lee entero y cada linea se valida por fecha, evento y node_id (no por posicion).
+    $modeStartUtc = [DateTime]::UtcNow
     $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Script:NodeToken)
     try { $env:ELSA_AGENT_NODE_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
     try {
@@ -259,20 +281,12 @@ try {
     if ($up -and -not $Summary.ram_stop) {
         $regEnd = (Get-Date).AddSeconds(90); $registered = $false
         while (-not $registered -and (Get-Date) -lt $regEnd) {
-            if (Test-Path $agentLog) {
-                $fs = [IO.File]::Open($agentLog, 'Open', 'Read', 'ReadWrite')
-                try {
-                    $len = $fs.Length
-                    if ($len -gt $agentLogOffset) {
-                        [void]$fs.Seek($agentLogOffset, 'Begin'); $buf = New-Object byte[] ($len - $agentLogOffset); [void]$fs.Read($buf, 0, $buf.Length)
-                        # El evento y el nodo en la MISMA linea: node_registered de pc1-pilot, no de otro nodo.
-                        $registered = @([Text.Encoding]::UTF8.GetString($buf) -split '\r?\n' | Where-Object { $_.Contains('node_registered') -and $_.Contains("""$NodeId""") }).Count -gt 0
-                    }
-                } finally { $fs.Dispose() }
-            }
+            # La vigilancia de RAM sigue durante la espera del registro.
+            $freeNow = Get-AvailMB
+            if ($freeNow -lt $StopMB) { $Summary.ram_stop = $true; $Summary.ram_min_mb = $freeNow; Write-Log "RAM $freeNow MB < $StopMB MB esperando el registro del nodo" 'FAIL'; break }
+            $registered = Test-NodeRegistered $agentLog $NodeId $modeStartUtc
             if (-not $registered) { Start-Sleep -Seconds 3 }
-        }
-        $Summary.node_registered_ok = $registered
+        }        $Summary.node_registered_ok = $registered
         Write-Log "registro del nodo $NodeId en el relay (agent.log, node_registered): $registered" $(if ($registered) { 'PASS' } else { 'FAIL' })
     }
 

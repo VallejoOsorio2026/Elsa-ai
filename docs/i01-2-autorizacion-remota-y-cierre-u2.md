@@ -254,3 +254,15 @@ no existe, el veredicto será INCOMPLETA y no SATISFACTORIA.
     usuario sin cuenta (SIN-CUENTA), R-a…R-e, detención y restauración con 404 exacto. Ninguno puede faltar ni quedar
     omitido para llegar a SATISFACTORIA.
   - **Cuentas:** solo cuentas de prueba existentes; no se crean usuarios ni se cambian permisos.
+
+**Corrección final del PR #74 (registro del nodo):**
+- **Problema:** `rotate_logs()` mueve el log anterior a `agent.prev.log` y `processes.py` abre el nuevo con
+  `wb`. Usar el tamaño del log anterior como posición de lectura podía saltarse un registro válido.
+- **Ahora:** el ejecutor lee entero el `agent.log` actual y acepta solo una línea JSON que cumpla las tres
+  condiciones:
+  - evento o mensaje igual a `node_registered`;
+  - `node_id` igual al indicado en `-NodeId` (`pc1-pilot`);
+  - `timestamp` no anterior al arranque de la ventana, con un margen de 5 s.
+- **RAM:** la vigilancia sigue durante los 90 s de espera.
+- **Prueba focalizada:** la función `Test-NodeRegistered` del script, con 6 casos: registro actual, otro nodo,
+  registro antiguo, línea ilegible o sin fecha, solo `agent_started` y archivo ausente.
