@@ -95,3 +95,73 @@ Para las preguntas 3 a 5 la pregunta debe llevar el **código exacto**: es la co
 3. **Conceder al usuario de prueba** lectura sobre `mantenimiento/tampella` (mecanismo D1, con su reversión).
 4. **Implementar el modo generativo de §3** (código local, sin escrituras remotas), con su propio bloque o subbloque.
 5. **Para grabar en remoto:** la ventana U2 o un despliegue autorizado.
+
+## 6. A05.2 mínimo implementado (02/12/2026)
+
+Recoge el [ADR 0043](adr/0043-redaccion-con-phi-sobre-la-bom-publicada.md). Lo que hay ahora:
+- **Evidencia de la BOM:** BomEvidenceRetrieval convierte los renglones publicados en evidencia con procedencia.
+- **Modo generativo** en ssistant.ask (`ELSA_ASSISTANT_GENERATIVE_ENABLED`, apagado por defecto). Phi va sin
+  BGE-M3 y pasa por la compuerta de A05.3, con el plazo de 45 s.
+- **Verificación:** citas, ningún número fuera de lo citado y auditoría con `llm_called`.
+- **Respuestas:** `generation` y `is_generated=true` solo si la redacción supera la verificación; si no, la
+  respuesta determinista con `degradation`.
+- **Interfaz:** muestra «Respuesta redactada por el modelo» solo con `is_generated` y `generation`.
+- **PC1:** `scripts\Start-ElsaMode.ps1 -Generative` exige llama-server y es incompatible con `-Semantic`.
+
+**Pruebas** (simulación con un LLM con guion; **no** es una generación real de Phi):
+- `tests/test_api_assistant_generation.py`: 14 PASS. Cubre:
+  - evidencia con el código y la cantidad exactos y su procedencia;
+  - redacción verificada → generada;
+  - código inventado, cantidad inventada o sin citas → rechazada;
+  - sin permiso → no se llama al modelo;
+  - Phi caído y plazo agotado;
+  - compuerta ocupada y RAM baja → no se llama al modelo;
+  - apagado por defecto;
+  - configuración que exige Phi y excluye BGE-M3.
+- **Regresión** (sesión, asistente, documentos, configuración y servicio generativo): 139 PASS.
+
+## 7. Carga demostrativa reducida (preparada, sin escribir en TEST)
+
+- **Archivo:** selección `Tampella-seleccion-demostrativa-rodamientos.xlsx`, en `%LOCALAPPDATA%\ELSA\i01-3\`.
+  - Copia del XLSX real con **solo los 2 rodamientos** en la hoja BOM y sus **3 modos de falla** en el AMEF.
+  - Conserva hojas, cabeceras y columnas; el original queda intacto.
+  - El parser del importador la acepta: 2 renglones de BOM, 3 modos y 3 avisos estructurales, los mismos que el
+    original.
+  - El nombre de archivo la identifica como **selección demostrativa**, no como BOM completa.
+- **Snapshot SAP:** no hace falta para estas preguntas.
+
+**Alcance exacto para autorizar** (una sola autorización):
+
+| Elemento | Valor |
+|---|---|
+| Base de datos destino | Supabase **TEST** de ELSA (`papelsa-elsa`) |
+| Activo | `tampella` (dominio `mantenimiento`), que ya existe |
+| Registros | 1 importación de la selección: 2 renglones de BOM y 3 modos de falla. Revisión «aprobar» y publicación como versión 1 |
+| Permiso temporal | Lectura sobre `mantenimiento/tampella` para el **usuario de prueba** existente (`0f81ed70…`) |
+| Cuentas | La administradora existente (`9ae501b3…`) importa y concede; la revisión la hace la misma cuenta o un revisor existente, según la separación de funciones |
+| Sin tocar | Materiales, otros activos, usuarios y permisos de otros equipos |
+| Reversión | Revocar el permiso (`POST /admin/users/{id}/grants/revoke`) y retirar la versión publicada con el mecanismo de reversión de la revisión (`POST .../reviews/{id}/revert`). Todo queda en la auditoría |
+
+Después, **solo lectura:** lookup de los 2 códigos en Materiales con el JWT del usuario de prueba.
+
+## 8. Grabación: ruta más corta
+
+- **A (recomendada): navegador remoto por el relay.** PC1 hace solo de servidor: llama-server con Phi y ELSA léxica,
+  sin BGE-M3 ni navegador.
+  - **Despliegue:** requiere desplegar este código en el relay, que valida `generation`.
+  - **Ventana:** requiere una variante generativa de la ventana U2. El ejecutor actual lanza `-Semantic`; la variante
+    usaría `-Generative` con las mismas protecciones. U2 normal no cambia.
+- **B: navegador local en PC1.** Phi, ELSA y un navegador en 8 GB. En I01 el navegador consumió unos 3 GB, así que no
+  es recomendable sin medirlo antes.
+
+**Consultas de la grabación** (los códigos reales están en el detalle privado):
+1. «¿Qué rodamientos están registrados en la selección demostrativa de Tampella?»
+2. «¿Cuál es el código SAP del rodamiento de la polea?»
+3. «¿Cuántas unidades tiene instaladas según la BOM?»
+4. «¿Qué disponibilidad tiene el material <código>?»
+5. «¿En qué centro y almacén está disponible el <código>?»
+6. **Sin evidencia:** «¿Cuál es la velocidad máxima del motor de la Tampella?» → ELSA no redacta y declara la falta de
+   evidencia.
+
+Las preguntas 1 a 3 las redacta Phi sobre la BOM publicada. Las 4 y 5 las responde Materiales (`availability`),
+nunca Phi.

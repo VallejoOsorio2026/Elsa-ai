@@ -150,6 +150,11 @@ function buildAnswer({ answer, question }) {
   // parte, sin invalidar el resto (BOM, AMEF y Materiales siguen valiendo).
   if (answer.degradation) body.append(buildDegradation(answer.degradation, question));
 
+  // A05.2: redacción de Phi, solo si el backend la entrega verificada (is_generated y
+  // generation). Se muestra como TEXTO, con las citas a la BOM publicada; las existencias
+  // siguen en el bloque de disponibilidad de Materiales, no aquí.
+  if (answer.is_generated === true && answer.generation) body.append(buildGeneration(answer.generation));
+
   // «Buscar material:» es una intención explícita (ADR 0040): los candidatos de
   // Materiales van primero; documentos, BOM y AMEF siguen debajo, sin cambios.
   if (answer.material_search) body.append(buildMaterialCandidates(answer.material_search));
@@ -198,11 +203,37 @@ function buildOrigin(answer) {
   ]);
 }
 
+function buildGeneration(generation) {
+  const section = el('div', { class: 'evidence stack-sm' }, [
+    el('h3', { text: 'Respuesta redactada por el modelo' }),
+    notice(
+      'info',
+      `Redactada por ${generation.model} con la BOM publicada y verificada: cada código y cantidad ` +
+        'está en los renglones citados. La disponibilidad sale de Materiales.',
+      'Experimental',
+    ),
+    el('p', { class: 'generation-text', text: generation.text }),
+  ]);
+  const citations = generation.citations || [];
+  if (citations.length > 0) {
+    section.append(
+      el(
+        'ul',
+        { class: 'chip-list', 'aria-label': 'Renglones citados' },
+        citations.map((c) => el('li', { class: 'chip', text: `${c.marker} · ${c.reference}` })),
+      ),
+    );
+  }
+  return section;
+}
+
 const DEGRADATION_LABEL = {
   semantic_unavailable: 'Búsqueda semántica no disponible',
   documents_unavailable: 'Documentos no disponibles',
   busy: 'Nodo ocupado',
   memory_low: 'Nodo sin memoria suficiente',
+  generation_unavailable: 'Redacción con modelo no disponible',
+  generation_rejected: 'Redacción del modelo descartada',
 };
 
 const RETRY_DELAY_MS = 5000;

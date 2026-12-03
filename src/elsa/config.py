@@ -305,6 +305,15 @@ class Settings(BaseSettings):
     de parada de A05.0 (detener por debajo de 1 GB). Debe ser mayor que cero.
     """
 
+    assistant_generative_enabled: bool = False
+    """A05.2 mínimo (I01.3): redacción con Phi sobre la BOM publicada en ``assistant.ask``.
+
+    Apagado por defecto. Exige ``llm_backend=llama_cpp`` y el canal semántico apagado (Phi sin
+    BGE-M3). La respuesta solo se marca generada si Phi intervino y su texto superó la
+    verificación (citas, códigos y cifras); si no, sale la respuesta determinista con su
+    ``degradation``.
+    """
+
     assistant_generation_timeout_seconds: float = 45.0
     """Plazo de la generación dentro de ``assistant.ask`` (A05.3, la usa A05.2).
 
@@ -730,6 +739,17 @@ class Settings(BaseSettings):
                 "ELSA_ASSISTANT_GENERATION_TIMEOUT_SECONDS must be greater than zero and not "
                 "exceed ELSA_LLM_TIMEOUT_SECONDS"
             )
+        if self.assistant_generative_enabled:
+            # A05.2 mínimo: Phi sin BGE-M3 (la convivencia no está acreditada en PC1).
+            if self.llm_backend is LLMBackend.DISABLED:
+                raise ValueError(
+                    "ELSA_ASSISTANT_GENERATIVE_ENABLED requires ELSA_LLM_BACKEND=llama_cpp"
+                )
+            if self.assistant_semantic_enabled:
+                raise ValueError(
+                    "ELSA_ASSISTANT_GENERATIVE_ENABLED cannot be combined with "
+                    "ELSA_ASSISTANT_SEMANTIC_ENABLED: Phi and BGE-M3 do not share PC1"
+                )
         if (
             not math.isfinite(self.llm_health_timeout_seconds)
             or self.llm_health_timeout_seconds <= 0

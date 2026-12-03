@@ -23,6 +23,11 @@
     exacta + léxica y lo declara. Se niega si llama-server (Phi) está en marcha: en PC1
     los dos modelos no conviven (A05.0). El arranque tarda 45-65 s más.
 
+.PARAMETER Generative
+    Perfil generativo de assistant.ask (A05.2 minimo, I01.3): Phi redacta sobre la BOM publicada, verificado,
+    sin BGE-M3. Exige llama-server en marcha (scripts\Start-ElsaLlm.ps1) y es incompatible con -Semantic.
+    Solo en esta sesion; no toca el .env.
+
 .EXAMPLE
     .\scripts\Start-ElsaMode.ps1
     .\scripts\Start-ElsaMode.ps1 -Semantic
@@ -30,7 +35,8 @@
 
 [CmdletBinding()]
 param(
-    [switch] $Semantic
+    [switch] $Semantic,
+    [switch] $Generative
 )
 
 Set-StrictMode -Version Latest
@@ -61,6 +67,23 @@ if ($Semantic) {
     $env:HF_HUB_OFFLINE = '1'
     $env:DISABLE_SAFETENSORS_CONVERSION = '1'
     Write-Host 'Perfil semántico aplicado a esta sesión (BGE-M3 se carga al arrancar si hay RAM).' -ForegroundColor Cyan
+}
+
+if ($Generative) {
+    # A05.2 minimo (I01.3, ADR 0043): Phi redacta sobre la BOM publicada. Phi sin BGE-M3.
+    if ($Semantic) {
+        Write-Host '-Generative y -Semantic son incompatibles: Phi y BGE-M3 no conviven en PC1.' -ForegroundColor Red
+        exit 2
+    }
+    if (-not (Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue)) {
+        Write-Host 'llama-server (Phi) no esta en marcha. Arranquelo antes con scripts\Start-ElsaLlm.ps1.' -ForegroundColor Red
+        exit 2
+    }
+    # Solo este proceso y sus hijos; el .env no cambia.
+    $env:ELSA_LLM_BACKEND = 'llama_cpp'
+    $env:ELSA_ASSISTANT_GENERATIVE_ENABLED = 'true'
+    $env:ELSA_ASSISTANT_SEMANTIC_ENABLED = 'false'
+    Write-Host 'Perfil generativo aplicado a esta sesion (Phi sobre la BOM publicada, sin BGE-M3).' -ForegroundColor Cyan
 }
 
 # Nombre de la ventana para el operador; algunos hosts no lo permiten.
