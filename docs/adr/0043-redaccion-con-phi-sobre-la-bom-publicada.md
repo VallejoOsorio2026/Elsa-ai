@@ -50,6 +50,15 @@ la BOM. La demostración de Tampella necesita que Phi responda sobre ellos sin i
      `generation_unavailable`, `busy` o `memory_low`. **Nunca** se marca como generado un texto determinista.
 6. **Las existencias no salen del modelo.** Disponibilidad, centro y almacén siguen en `availability`, que da Materiales
    por el lookup de código exacto.
+   - **Si la pregunta trae un código exacto** (bloque `availability`), Phi no redacta. Así la cantidad instalada de la
+     BOM nunca puede presentarse como existencias. En la primera prueba real (I01.3-S01), Phi redactó «Código SAP: …» en
+     una consulta de disponibilidad; con esta regla ya no ocurre.
+7. **Ajustes de I01.3-S01** (primera prueba real), sin relajar la verificación:
+   - **Plural en la búsqueda literal:** un término de cinco letras o más terminado en «s» también busca su singular.
+     Así «rodamientos» encuentra «rodamiento». Solo amplía al singular.
+   - **Filtro de tema sobre la BOM:** el control previo `off_topic` con evidencia débil se aplica con
+     `drop_common=False`, como en el modo documental de A05.1. El término que comparten todos los renglones (el tipo de
+     componente preguntado) sí cuenta como tema. Antes, «¿qué rodamientos…?» se descartaba sin llamar al modelo.
 
 ## Consecuencias
 

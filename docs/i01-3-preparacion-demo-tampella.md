@@ -153,20 +153,20 @@ Después, **solo lectura:** lookup de los 2 códigos en Materiales con el JWT de
 - **B: navegador local en PC1.** Phi, ELSA y un navegador en 8 GB. En I01 el navegador consumió unos 3 GB, así que no
   es recomendable sin medirlo antes.
 
-**Consultas de la grabación** (los códigos reales están en el detalle privado):
-1. «¿Qué rodamientos están registrados en la selección demostrativa de Tampella?»
-2. «¿Cuál es el código SAP del rodamiento de la polea?»
-3. «¿Cuántas unidades tiene instaladas según la BOM?»
-4. «¿Qué disponibilidad tiene el material <código>?»
-5. «¿En qué centro y almacén está disponible el <código>?»
+**Consultas de la grabación** (con el contexto explícito: todavía no hay memoria conversacional; los códigos reales
+están en el detalle privado):
+1. «¿Qué rodamientos tiene la Tampella registrados en su BOM demostrativa?» → los dos rodamientos, con su referencia y
+   su código SAP.
+2. «¿Cuál es el código SAP del rodamiento de la polea de la Tampella?» → el código de ese componente, sin dárselo antes.
+3. «¿Cuántas unidades tiene instaladas el rodamiento de la polea según la BOM?» → la cantidad instalada de ese renglón.
+   La BOM no trae unidad para estos renglones.
+4. «¿Tenemos existencias del material <código>?» → disponibilidad real de Materiales.
+5. «¿En qué centros y almacenes está disponible el material <código>?» → centro y almacén reales de Materiales.
 6. **Sin evidencia:** «¿Cuál es la velocidad máxima del motor de la Tampella?» → ELSA no redacta y declara la falta de
    evidencia.
 
-Las preguntas 1 a 3 las redacta Phi sobre la BOM publicada. Las 4 y 5 las responde Materiales (`availability`),
-nunca Phi.
-
-> La búsqueda literal no reduce plurales: «rodamientos» no encuentra renglones y «rodamiento» sí. Las preguntas de la
-> grabación se formulan en singular. No se cambia el código en I01.3.
+Las preguntas 1 a 3 las redacta Phi sobre la BOM publicada, con citas. Las 4 y 5 las responde Materiales
+(`availability`): con un código exacto en la pregunta, Phi no redacta (ADR 0043 §6).
 
 ## 9. Ventana generativa U2 (preparada, I01.3-S01)
 

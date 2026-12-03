@@ -19,8 +19,8 @@
   - Modo generativo (-Generative, I01.3, ADR 0043): Phi (llama-server) en lugar de BGE-M3, nunca los dos. Phi se
     carga solo con mas de 5120 MB libres, con el perfil validado en R1.D (contexto 2560, salida 512, temperatura 0);
     despues arranca Start-ElsaMode.ps1 -Generative. La RAM se vigila igual y al final se detienen ELSA y Phi. Se
-    anaden dos controles obligatorios (G-a, G-b): respuesta realmente redactada y validada, y pregunta sin evidencia
-    no redactada. Sin -Generative, el comportamiento es el de siempre.
+    anaden tres controles obligatorios (G-a, G-b, G-c): respuestas realmente redactadas y validadas, pregunta sin
+    evidencia no redactada y existencias solo desde Materiales. Sin -Generative, el comportamiento es el de siempre.
 
   Registro fuera del repositorio: %LOCALAPPDATA%\ELSA\u2\run-<fecha>\ (log.txt, summary.json, ram.csv).
 
@@ -58,7 +58,7 @@ $Py = Join-Path $Repo '.venv\Scripts\python.exe'
 $StartMB = 5120; $ApiOverheadMB = 200; $StopMB = 1024
 $Browsers = @('chrome', 'msedge', 'firefox', 'brave', 'opera')
 $RequiredChecks = @('R-a', 'R-b', 'R-c', 'R-d', 'R-e')
-if ($Generative) { $RequiredChecks += @('G-a', 'G-b') }
+if ($Generative) { $RequiredChecks += @('G-a', 'G-b', 'G-c') }
 $LlmContextTokens = 2560   # perfil de Phi validado en R1.D; el n_ctx real de llama-server se comprueba
 $RunDir = Join-Path $env:LOCALAPPDATA ('ELSA\u2\run-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $RunDir -Force | Out-Null
@@ -409,8 +409,9 @@ $checkText = [ordered]@{
     'R-c' = '"Buscar material: rodamiento": candidatos ANTES que el resto, sin seleccion, Posible baja como advertencia'
     'R-d' = '"Buscar material: cuatro rodamientos": mensaje de escribirlo sin cantidad'
     'R-e' = 'A 320 px y 1366 px: sin desplazamiento horizontal, la barra no tapa la respuesta, botones de 44 px o mas'
-    'G-a' = 'Tampella, "Cual es el codigo SAP del rodamiento de la polea?": bloque "Respuesta redactada por el modelo" con citas, y el codigo es el de ESE componente'
+    'G-a' = 'Tampella, "Que rodamientos tiene la Tampella registrados en su BOM demostrativa?", "Cual es el codigo SAP del rodamiento de la polea de la Tampella?" y "Cuantas unidades tiene instaladas el rodamiento de la polea segun la BOM?": bloque "Respuesta redactada por el modelo" con citas; cada codigo y cantidad son los de SU componente (contrastar con el detalle privado)'
     'G-b' = 'Tampella, pregunta sin evidencia en la BOM: SIN bloque redactado por el modelo (nada inventado)'
+    'G-c' = 'Tampella, "Tenemos existencias del material <codigo>?" y "En que centros y almacenes esta disponible el material <codigo>?": disponibilidad, centro y almacen de Materiales y SIN bloque redactado por el modelo'
 }
 $dependentReason = $null
 if (-not $Summary.startup_ok -or -not $Summary.node_registered_ok) { $dependentReason = 'BLOQUEADO' }

@@ -875,8 +875,10 @@ async def ask(
             detection.code,
             other_facts_available=bool(response.components or response.failure_modes),
         )
-    # A05.2 mínimo: solo con el modo explícito. Las existencias siguen viniendo de Materiales.
-    if settings.assistant_generative_enabled:
+    # A05.2 mínimo: solo con el modo explícito. Las existencias siguen viniendo de Materiales:
+    # si la pregunta trae un código exacto (bloque ``availability``), Phi no redacta, para que la
+    # cantidad instalada de la BOM nunca pueda presentarse como existencias (ADR 0043 §6).
+    if settings.assistant_generative_enabled and response.availability is None:
         await _generate_over_bom(
             response, payload.question, asset_record, knowledge, settings, container, request_id
         )
@@ -963,6 +965,7 @@ async def _generate_over_bom(
         retrieval=BomEvidenceRetrieval(knowledge, asset_record),
         llm=llm,
         timeout_seconds=settings.assistant_generation_timeout_seconds,
+        off_topic_drop_common=False,
     )
     scope = Scope(domain=asset_record.domain, equipment=asset_record.code)
 

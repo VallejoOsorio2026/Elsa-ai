@@ -187,7 +187,7 @@ def _term_weights(
     total = len(candidates)
     weights: dict[str, float] = {}
     for term in terms:
-        frequency = sum(1 for candidate in candidates if term in candidate.text)
+        frequency = sum(1 for candidate in candidates if _contains(term, candidate.text))
         weights[term] = math.log(total / frequency) if frequency and total else 0.0
 
     # Si ningún término discrimina —caso de un solo candidato, o de una
@@ -196,6 +196,18 @@ def _term_weights(
     if not any(weights.values()):
         return dict.fromkeys(terms, 1.0)
     return weights
+
+
+def _contains(term: str, text: str) -> bool:
+    """El término aparece en el texto, también en singular si se escribió en plural.
+
+    La coincidencia es por subcadena: «rodamiento» ya encuentra «rodamientos», pero no al revés.
+    Un término de cinco letras o más terminado en «s» se busca también sin esa «s», de modo que
+    «rodamientos» encuentra «rodamiento». Solo amplía al singular; no inventa otras formas.
+    """
+    if term in text:
+        return True
+    return len(term) >= 5 and term.endswith("s") and term[:-1] in text
 
 
 def _longest_phrase(terms: Sequence[str], text: str) -> tuple[int, str | None]:
@@ -246,7 +258,7 @@ def search[T](
     for candidate in pool:
         has_code = candidate.code is not None and candidate.code in query.codes
         matched_code = candidate.code if has_code else None
-        matched_terms = tuple(term for term in query.terms if term in candidate.text)
+        matched_terms = tuple(term for term in query.terms if _contains(term, candidate.text))
         if matched_code is None and not matched_terms:
             continue
 

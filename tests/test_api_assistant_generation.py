@@ -220,3 +220,37 @@ async def test_generation_is_off_by_default(
 def test_the_generative_mode_requires_phi_and_excludes_bge_m3(overrides: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         make_test_settings(**overrides)
+
+
+# ---------------------------------------------------------------- I01.3-S01: plural y existencias
+
+
+def test_literal_search_finds_the_singular_when_the_question_uses_the_plural() -> None:
+    from elsa.core.retrieval import Candidate, parse_query, search
+
+    rows = [Candidate(payload="a", text="rodamiento l polea", code=None)]
+    assert [m.payload for m in search(parse_query("rodamientos de la polea"), rows)] == ["a"]
+    # Solo amplía al singular: un término corto o sin «s» final no cambia.
+    assert search(parse_query("rodamientoz"), rows) == ()
+
+
+async def test_a_plural_question_reaches_the_model_over_the_bom(
+    seeded: httpx.AsyncClient, settings: Settings, container: Container
+) -> None:
+    llm = ScriptedLLMAdapter(GOOD)
+    generative(settings, container, llm)
+    body = (await ask(seeded, "¿Qué rodamientos hay en la sección de prensas?")).json()
+    assert body["is_generated"] is True
+    assert "Código SAP: SYN-100001" in llm.last_prompt()
+
+
+async def test_a_stock_question_with_an_exact_code_is_never_drafted_by_the_model(
+    seeded: httpx.AsyncClient, settings: Settings, container: Container
+) -> None:
+    llm = ScriptedLLMAdapter("Hay 2 UN en existencia de SYN-100001 [E1].")
+    generative(settings, container, llm)
+    body = (await ask(seeded, "¿Tenemos existencias del rodamiento con código 1234567?")).json()
+    assert body["availability"] is not None
+    assert body["is_generated"] is False
+    assert body["generation"] is None
+    assert not llm.called
