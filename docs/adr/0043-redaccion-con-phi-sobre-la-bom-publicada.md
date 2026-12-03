@@ -12,6 +12,7 @@
   - `src/elsa/api/v1/assistant.py` (`_generate_over_bom`, `GenerationBlock`, `unsupported_numbers`);
   - `src/elsa/config.py` (`assistant_generative_enabled`);
   - `scripts/Start-ElsaMode.ps1 -Generative`;
+  - `scripts/u2/run-u2-pc1.ps1 -Generative` (ventana remota con Phi sin BGE-M3 y controles G-a y G-b);
   - `web/js/screens/chat.js` (bloque «Respuesta redactada por el modelo»).
 
 ## Contexto

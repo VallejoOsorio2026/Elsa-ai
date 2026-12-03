@@ -334,7 +334,7 @@ class AskResponse(BaseModel):
     engine: str = ENGINE
     engine_label: str = ENGINE_LABEL
     is_generated: bool = False
-    """Falso siempre en el piloto: ningún texto lo redacta un modelo."""
+    """Verdadero solo con ``generation``: texto de Phi verificado (A05.2 mínimo, ADR 0043)."""
 
     published: bool
     source: str | None = None
@@ -349,8 +349,8 @@ class AskResponse(BaseModel):
 
     # --- A05.1: modo documental. Todo opcional y de tipos JSON nativos (ADR 0033 §4). ---
     answer_mode: str = "documental"
-    """``documental``: pasajes publicados y citados, sin modelo. (A05.2 añadirá el modo
-    generativo experimental; ninguna respuesta de este bloque la redacta un modelo.)"""
+    """``documental``: pasajes publicados y citados, sin modelo. ``generativo_experimental``:
+    además, ``generation`` con la redacción verificada de Phi sobre la BOM (ADR 0043)."""
     documents: DocumentsBlock | None = None
     """Pasajes de la documentación publicada y autorizada. Aditivo: nunca altera el BOM,
     el AMEF ni la disponibilidad de Materiales."""

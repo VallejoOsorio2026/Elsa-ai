@@ -149,8 +149,7 @@ Después, **solo lectura:** lookup de los 2 códigos en Materiales con el JWT de
 - **A (recomendada): navegador remoto por el relay.** PC1 hace solo de servidor: llama-server con Phi y ELSA léxica,
   sin BGE-M3 ni navegador.
   - **Despliegue:** requiere desplegar este código en el relay, que valida `generation`.
-  - **Ventana:** requiere una variante generativa de la ventana U2. El ejecutor actual lanza `-Semantic`; la variante
-    usaría `-Generative` con las mismas protecciones. U2 normal no cambia.
+  - **Ventana:** `scripts\u2\run-u2-pc1.ps1 -Generative` (§9). U2 normal no cambia.
 - **B: navegador local en PC1.** Phi, ELSA y un navegador en 8 GB. En I01 el navegador consumió unos 3 GB, así que no
   es recomendable sin medirlo antes.
 
@@ -165,3 +164,28 @@ Después, **solo lectura:** lookup de los 2 códigos en Materiales con el JWT de
 
 Las preguntas 1 a 3 las redacta Phi sobre la BOM publicada. Las 4 y 5 las responde Materiales (`availability`),
 nunca Phi.
+
+> La búsqueda literal no reduce plurales: «rodamientos» no encuentra renglones y «rodamiento» sí. Las preguntas de la
+> grabación se formulan en singular. No se cambia el código en I01.3.
+
+## 9. Ventana generativa U2 (preparada, I01.3-S01)
+
+`scripts\u2\run-u2-pc1.ps1` admite la opción explícita `-Generative`. Sin ella, la ventana es la de siempre.
+
+- **Phi en lugar de BGE-M3, nunca los dos.**
+  - Phi se carga antes que ELSA, solo con más de 5120 MB libres, con el perfil validado en R1.D: contexto 2560,
+    salida 512, temperatura 0 y concurrencia 1.
+  - Después del arranque se comprueba que el `n_ctx` real de llama-server es 2560.
+  - Luego se lanza `Start-ElsaMode.ps1 -Generative`.
+- **Modelo y servidor:** `-LlmModelPath` y `-LlamaServerPath`, o las variables `ELSA_LLM_MODEL_PATH` y
+  `ELSA_LLAMA_SERVER_PATH`. El `.env` no cambia.
+- **Relay:** el precheck exige además que el relay publique `GenerationBlock`; un relay anterior descartaría la
+  redacción.
+- **Protecciones sin cambios:** RAM vigilada durante toda la ventana con parada por debajo de 1024 MB, registro
+  efectivo del nodo, restauración segura de Render verificada y veredicto de `elsa.pc1.u2_verdict`.
+- **Detención:** al final se detienen ELSA y Phi. Si Phi no queda detenido, la detención falla.
+- **Controles obligatorios añadidos** a R-a…R-e:
+  - **G-a:** el bloque «Respuesta redactada por el modelo» aparece con citas y con el código del componente correcto.
+    Queda registrado en `generation_validated`. La interfaz solo muestra ese bloque si la API marcó `is_generated=true`
+    tras verificar citas y cifras.
+  - **G-b:** una pregunta sin evidencia no produce bloque redactado.
