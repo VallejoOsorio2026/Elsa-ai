@@ -6,12 +6,11 @@
  * esos mismos campos, para que las pantallas no tengan que interpretar
  * cuerpos crudos.
  *
- * El token vive en sessionStorage, no en localStorage: se pierde al cerrar
+ * El token vive solo en memoria (ADR 0042): se pierde al recargar o al cerrar
  * la pestaña, que es lo que se quiere en un equipo compartido de planta.
  */
 
 const BASE = '/api/v1';
-const TOKEN_KEY = 'elsa.token';
 
 export class ApiError extends Error {
   constructor(status, code, message, requestId) {
@@ -23,21 +22,17 @@ export class ApiError extends Error {
   }
 }
 
+// I01.3 (ADR 0042): el token vive SOLO en memoria. No se guarda en sessionStorage ni
+// localStorage: recargar o cerrar la pestaña cierra la sesión, y ningún script de la
+// página puede recuperarlo después de haberla abandonado.
+let memoryToken = null;
+
 export function getToken() {
-  try {
-    return sessionStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+  return memoryToken;
 }
 
 export function setToken(token) {
-  try {
-    if (token === null) sessionStorage.removeItem(TOKEN_KEY);
-    else sessionStorage.setItem(TOKEN_KEY, token);
-  } catch {
-    /* Almacenamiento bloqueado: la sesión durará lo que dure la página. */
-  }
+  memoryToken = token || null;
 }
 
 async function request(path, { method = 'GET', body, headers = {}, auth = true } = {}) {

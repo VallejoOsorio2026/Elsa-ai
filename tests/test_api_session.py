@@ -52,3 +52,44 @@ def test_context_never_exposes_secrets(client: TestClient) -> None:
     raw = client.get("/api/v1/session/context").text
     for forbidden in ("database_url", "secret", "bootstrap", "password"):
         assert forbidden not in raw.lower()
+
+
+# ---------------------------------------------------------------- I01.3 (ADR 0042)
+
+
+def _supabase_context(api_key: str) -> dict[str, object]:
+    settings = make_test_settings(
+        env=Environment.DEV,
+        auth_provider=AuthProvider.SUPABASE,
+        materials_supabase_url="https://materials.example.test/",
+        materials_api_key=api_key,
+    )
+    app = create_app(settings, Container(settings))
+    with TestClient(app) as client:
+        body: dict[str, object] = client.get("/api/v1/session/context").json()
+    return body
+
+
+def test_real_identity_publishes_where_to_sign_in_with_the_publishable_key() -> None:
+    body = _supabase_context("sb_publishable_example")
+    assert body["identity_login"] == {
+        "provider": "supabase",
+        "auth_url": "https://materials.example.test/auth/v1",
+        "publishable_key": "sb_publishable_example",
+    }
+
+
+def test_the_fake_demo_offers_no_password_login(client: TestClient) -> None:
+    assert client.get("/api/v1/session/context").json()["identity_login"] is None
+
+
+def test_a_secret_key_is_never_published_even_if_misconfigured() -> None:
+    for key in (
+        "sb_secret_do_not_publish",
+        "eyJ.service_role.token",
+        "eyJhbGciOiJIUzI1NiJ9.anon.legacy",
+        "sb_publishable_",
+        "publishable-key",
+        "sb_publishable_ok sb_secret_x",
+    ):
+        assert _supabase_context(key)["identity_login"] is None

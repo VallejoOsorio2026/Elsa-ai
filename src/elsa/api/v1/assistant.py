@@ -32,6 +32,8 @@ un modelo ni los completa.
 
 import asyncio
 import logging
+import re
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, status
@@ -43,6 +45,7 @@ from elsa.api.v1.technical import resolve_asset
 from elsa.config import Settings
 from elsa.container import Container
 from elsa.core.answer_checks import missing_identifiers, off_topic
+from elsa.core.answers import AnswerStatus, AnswerWarning, GroundedAnswer
 from elsa.core.authorization import Scope
 from elsa.core.capability_outcomes import (
     UNBOUNDED_CLAIM_REFUSAL_MESSAGE,
@@ -83,6 +86,8 @@ from elsa.ports.materials import (
     MaterialsLookupResult,
     MaterialsPort,
 )
+from elsa.services.bom_evidence import BomEvidenceRetrieval
+from elsa.services.grounded_generation import GroundedGenerationService
 
 _logger = logging.getLogger("elsa.api.assistant")
 
@@ -298,6 +303,27 @@ class MaterialSearchBlock(BaseModel):
     candidates: list[MaterialCandidateEvidence] = Field(default_factory=list)
 
 
+class GenerationCitation(BaseModel):
+    """Renglón de la BOM publicada que respalda el texto generado."""
+
+    marker: str
+    reference: str
+
+
+class GenerationBlock(BaseModel):
+    """Texto redactado por Phi sobre la BOM publicada y **verificado** (A05.2 mínimo).
+
+    Solo existe si el modelo intervino de verdad (auditoría con ``llm_called``) y el texto pasó
+    las comprobaciones: citas válidas, ningún número —código SAP o cantidad— que no esté en lo
+    citado y ningún marcador de posición. Las existencias no salen de aquí: las da Materiales en
+    ``availability``."""
+
+    text: str
+    model: str
+    status: str
+    citations: list[GenerationCitation] = Field(default_factory=list)
+
+
 class AskResponse(BaseModel):
     """Respuesta del piloto: siempre dice cómo se construyó."""
 
@@ -308,7 +334,7 @@ class AskResponse(BaseModel):
     engine: str = ENGINE
     engine_label: str = ENGINE_LABEL
     is_generated: bool = False
-    """Falso siempre en el piloto: ningún texto lo redacta un modelo."""
+    """Verdadero solo con ``generation``: texto de Phi verificado (A05.2 mínimo, ADR 0043)."""
 
     published: bool
     source: str | None = None
@@ -323,11 +349,14 @@ class AskResponse(BaseModel):
 
     # --- A05.1: modo documental. Todo opcional y de tipos JSON nativos (ADR 0033 §4). ---
     answer_mode: str = "documental"
-    """``documental``: pasajes publicados y citados, sin modelo. (A05.2 añadirá el modo
-    generativo experimental; ninguna respuesta de este bloque la redacta un modelo.)"""
+    """``documental``: pasajes publicados y citados, sin modelo. ``generativo_experimental``:
+    además, ``generation`` con la redacción verificada de Phi sobre la BOM (ADR 0043)."""
     documents: DocumentsBlock | None = None
     """Pasajes de la documentación publicada y autorizada. Aditivo: nunca altera el BOM,
     el AMEF ni la disponibilidad de Materiales."""
+    generation: GenerationBlock | None = None
+    """Solo en modo generativo (A05.2) y si Phi superó la verificación. Con él,
+    ``is_generated`` es verdadero y ``answer_mode`` vale ``generativo_experimental``."""
     material_search: MaterialSearchBlock | None = None
     """Solo ante «Buscar material:». Sugerencias de Materiales, nunca hechos (ADR 0040)."""
     degradation: DegradationBlock | None = None
@@ -831,8 +860,6 @@ async def ask(
     if search_detection.kind is not SearchRequestKind.NOT_REQUESTED:
         response.material_search = await _material_search(search_detection, material_search)
     detection = detect_exact_material_code(payload.question)
-    if detection.kind is CodeDetectionKind.NOT_APPLICABLE:
-        return response
     if detection.kind is CodeDetectionKind.AMBIGUOUS:
         response.availability = AvailabilityBlock(
             status="ambiguous_code",
@@ -841,14 +868,161 @@ async def ask(
                 "de un solo código a la vez: pregunta por uno y lo consulto."
             ),
         )
-        return response
-    assert detection.code is not None  # noqa: S101 - SINGLE siempre lleva código
-    response.availability = await _live_availability(
-        materials,
-        detection.code,
-        other_facts_available=bool(response.components or response.failure_modes),
-    )
+    elif detection.kind is not CodeDetectionKind.NOT_APPLICABLE:
+        assert detection.code is not None  # noqa: S101 - SINGLE siempre lleva código
+        response.availability = await _live_availability(
+            materials,
+            detection.code,
+            other_facts_available=bool(response.components or response.failure_modes),
+        )
+    # A05.2 mínimo: solo con el modo explícito. Las existencias siguen viniendo de Materiales:
+    # si la pregunta trae un código exacto (bloque ``availability``), Phi no redacta, para que la
+    # cantidad instalada de la BOM nunca pueda presentarse como existencias (ADR 0043 §6).
+    if settings.assistant_generative_enabled and response.availability is None:
+        await _generate_over_bom(
+            response, payload.question, asset_record, knowledge, settings, container, request_id
+        )
     return response
+
+
+# ----------------------------------------------------------------------
+# A05.2 mínimo: redacción con Phi sobre la BOM publicada (I01.3)
+# ----------------------------------------------------------------------
+
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_MARKER_TEXT = re.compile(r"\[E\d+\]")
+_REJECTING_WARNINGS = frozenset(
+    {
+        AnswerWarning.INVALID_CITATION,
+        AnswerWarning.NO_CITATIONS,
+        AnswerWarning.FIGURE_NOT_IN_CITATION,
+        AnswerWarning.PLACEHOLDER_IN_ANSWER,
+        AnswerWarning.MODEL_DECLARED_INSUFFICIENT,
+    }
+)
+_GENERATION_DEGRADED = {
+    GateOutcome.BUSY: (
+        "busy",
+        "Otra operación con modelo está en curso: la respuesta es la determinista.",
+    ),
+    GateOutcome.MEMORY_LOW: (
+        "memory_low",
+        "El nodo no tiene memoria suficiente para redactar con el modelo: respuesta determinista.",
+    ),
+    GateOutcome.TIMEOUT: (
+        "generation_unavailable",
+        "El modelo no respondió en el plazo: se muestra la respuesta determinista.",
+    ),
+    GateOutcome.FAILED: (
+        "generation_unavailable",
+        "El modelo no está disponible: se muestra la respuesta determinista.",
+    ),
+}
+
+
+def _normalise_number(value: str) -> str:
+    text = value.replace(",", ".")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def unsupported_numbers(text: str, cited_texts: Sequence[str]) -> tuple[str, ...]:
+    """Números del texto generado que no aparecen en NINGÚN renglón citado.
+
+    Cubre códigos SAP y cantidades: un código o una cantidad que el modelo inventa, o que
+    copia de un renglón que no cita, no aparece aquí y la redacción se rechaza. Los
+    marcadores ``[E#]`` no cuentan.
+    """
+    available = {_normalise_number(n) for t in cited_texts for n in _NUMBER.findall(t)}
+    seen: list[str] = []
+    for number in _NUMBER.findall(_MARKER_TEXT.sub(" ", text)):
+        if _normalise_number(number) not in available and number not in seen:
+            seen.append(number)
+    return tuple(seen)
+
+
+def _degrade(response: AskResponse, reason: str, detail: str) -> None:
+    # La primera degradación (p. ej. documental) se conserva: la de la redacción no la tapa.
+    if response.degradation is None:
+        response.degradation = DegradationBlock(reason=reason, detail=detail)
+
+
+async def _generate_over_bom(
+    response: AskResponse,
+    question: str,
+    asset_record: TechnicalAssetRecord,
+    knowledge: KnowledgeRepositoryPort,
+    settings: Settings,
+    container: Container,
+    request_id: str | None,
+) -> None:
+    llm = container.llm
+    if llm is None or not response.published:
+        _degrade(response, "generation_unavailable", "Redacción con modelo no disponible.")
+        return
+    service = GroundedGenerationService(
+        retrieval=BomEvidenceRetrieval(knowledge, asset_record),
+        llm=llm,
+        timeout_seconds=settings.assistant_generation_timeout_seconds,
+        off_topic_drop_common=False,
+    )
+    scope = Scope(domain=asset_record.domain, equipment=asset_record.code)
+
+    async def generate() -> GroundedAnswer:
+        return await service.answer(question=question, scopes=[scope], request_id=request_id)
+
+    gated = await container.intensive_gate.run(
+        "generation",
+        generate,
+        timeout_seconds=settings.assistant_generation_timeout_seconds,
+        request_id=request_id,
+    )
+    if gated.outcome is not GateOutcome.OK or gated.value is None:
+        reason, detail = _GENERATION_DEGRADED.get(
+            gated.outcome, _GENERATION_DEGRADED[GateOutcome.FAILED]
+        )
+        _degrade(response, reason, detail)
+        return
+    answer = gated.value
+    if not answer.audit.llm_called or answer.status not in (
+        AnswerStatus.ANSWERED,
+        AnswerStatus.PARTIAL,
+    ):
+        _degrade(
+            response, "generation_unavailable", "Sin redacción verificada: respuesta determinista."
+        )
+        return
+    rejected = sorted({w.value for w in answer.warnings} & {w.value for w in _REJECTING_WARNINGS})
+    cited = {c.marker for c in answer.citations}
+    retrieval = BomEvidenceRetrieval(knowledge, asset_record)
+    evidence = await retrieval.search(query=question, scopes=[scope], limit=_MAX_RESULTS)
+    by_marker = {f"E{i}": item for i, item in enumerate(evidence.evidence, start=1)}
+    cited_texts = [by_marker[m].provenance.chunk.content for m in cited if m in by_marker]
+    invented = unsupported_numbers(answer.answer, cited_texts)
+    if rejected or invented or not cited_texts:
+        _logger.warning(
+            "generation rejected",
+            extra={"request_id": request_id, "warnings": rejected, "unsupported": len(invented)},
+        )
+        _degrade(
+            response,
+            "generation_rejected",
+            "La redacción del modelo no superó la verificación (citas, códigos o cantidades): "
+            "se muestra la respuesta determinista.",
+        )
+        return
+    response.generation = GenerationBlock(
+        text=answer.answer,
+        model=answer.audit.model or "desconocido",
+        status=answer.status.value,
+        citations=[
+            GenerationCitation(marker=c.marker, reference=c.reference or c.document_code)
+            for c in answer.citations
+        ],
+    )
+    response.is_generated = True
+    response.answer_mode = "generativo_experimental"
 
 
 async def _answer_from_published_knowledge(

@@ -17,6 +17,8 @@ configuración prohíbe ese adaptador fuera de DEV. En cualquier otro
 ambiente la lista viene vacía y la identidad la emite Materiales.
 """
 
+import re
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
@@ -44,6 +46,19 @@ class SessionLimits(BaseModel):
     max_audio_seconds: int
 
 
+class IdentityLogin(BaseModel):
+    """Dónde inicia sesión el navegador con correo y contraseña (I01.3, ADR 0042).
+
+    Es el Supabase Auth **de Materiales**, el proveedor de identidad. La contraseña va del
+    navegador a ese servicio y nunca a ELSA. La clave es la **publicable** de Materiales,
+    pública por diseño.
+    """
+
+    provider: str = "supabase"
+    auth_url: str
+    publishable_key: str
+
+
 class SessionContext(BaseModel):
     """Lo que el navegador puede saber sin haberse identificado."""
 
@@ -53,7 +68,25 @@ class SessionContext(BaseModel):
         description="Cierto si el ambiente usa identidades y datos sintéticos.",
     )
     demo_identities: list[DemoIdentity] = Field(default_factory=list)
+    identity_login: IdentityLogin | None = None
+    """Solo con identidad real y Materiales configurado; ``None`` en la demostración fake."""
     limits: SessionLimits
+
+
+def _identity_login(settings: Settings) -> IdentityLogin | None:
+    """Datos públicos para iniciar sesión contra Materiales, o ``None``.
+
+    Solo expone una clave publicable con el prefijo ``sb_publishable_`` y algo más. Cualquier
+    otra (``sb_secret_``, un JWT ``anon`` o ``service_role``, un valor vacío tras el prefijo)
+    se rechaza aunque esté en la configuración: falla cerrado, sin formulario, y queda el
+    acceso por token.
+    """
+    url, key = settings.materials_supabase_url, settings.materials_api_key
+    if settings.auth_provider is not AuthProvider.SUPABASE or not url or not key:
+        return None
+    if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
+        return None
+    return IdentityLogin(auth_url=url.rstrip("/") + "/auth/v1", publishable_key=key)
 
 
 _DEMO_IDENTITIES: tuple[DemoIdentity, ...] = (
@@ -97,6 +130,7 @@ async def session_context(settings: Settings = Depends(get_settings)) -> Session
         auth_provider=settings.auth_provider.value,
         demo_mode=is_demo,
         demo_identities=list(_DEMO_IDENTITIES) if is_demo else [],
+        identity_login=None if is_demo else _identity_login(settings),
         limits=SessionLimits(
             max_attachments=settings.contribution_max_attachments,
             max_attachment_bytes=settings.contribution_max_attachment_bytes,

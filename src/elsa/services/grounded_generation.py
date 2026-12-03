@@ -86,7 +86,12 @@ class GroundedGenerationService:
         max_evidence: int = DEFAULT_MAX_ITEMS,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         max_tokens: int = 1024,
+        off_topic_drop_common: bool = True,
     ) -> None:
+        # ``False`` sobre renglones estructurados (BOM, A05.2): un término presente en todos los
+        # renglones (p. ej. el tipo de componente preguntado) sí es el tema, igual que en el modo
+        # documental de A05.1. Las comprobaciones de citas y cifras no cambian.
+        self._off_topic_drop_common = off_topic_drop_common
         self._retrieval = retrieval
         self._llm = llm
         self._budget_chars = budget_chars
@@ -134,7 +139,9 @@ class GroundedGenerationService:
             return self._no_evidence(
                 evidence, context, request_id, extra=(AnswerWarning.IDENTIFIER_NOT_IN_EVIDENCE,)
             )
-        if evidence.strength is EvidenceStrength.WEAK and off_topic(question, context):
+        if evidence.strength is EvidenceStrength.WEAK and off_topic(
+            question, context, drop_common=self._off_topic_drop_common
+        ):
             return self._no_evidence(
                 evidence, context, request_id, extra=(AnswerWarning.OFF_TOPIC_EVIDENCE,)
             )

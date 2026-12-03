@@ -16,6 +16,12 @@
     obligatorios aprobados: arranque, acceso, R-a..R-e, detencion y restauracion) sale con 0. INSATISFACTORIA sale con
     3; BLOQUEADA o INCOMPLETA, con 2; una parada operativa antes de la ventana, con 1.
 
+  - Modo generativo (-Generative, I01.3, ADR 0043): Phi (llama-server) en lugar de BGE-M3, nunca los dos. Phi se
+    carga solo con mas de 5120 MB libres, con el perfil validado en R1.D (contexto 2560, salida 512, temperatura 0);
+    despues arranca Start-ElsaMode.ps1 -Generative. La RAM se vigila igual y al final se detienen ELSA y Phi. Se
+    anaden tres controles obligatorios (G-a, G-b, G-c): respuestas realmente redactadas y validadas, pregunta sin
+    evidencia no redactada y existencias solo desde Materiales. Sin -Generative, el comportamiento es el de siempre.
+
   Registro fuera del repositorio: %LOCALAPPDATA%\ELSA\u2\run-<fecha>\ (log.txt, summary.json, ram.csv).
 
 .PARAMETER ExpectedHead
@@ -24,9 +30,14 @@
   URL publica del relay piloto.
 .PARAMETER PrecheckOnly
   Solo comprobaciones de lectura (git, procesos, puerto y codigo del relay). No genera credencial ni arranca nada.
+.PARAMETER Generative
+  Ventana con Phi sobre la BOM publicada (sin BGE-M3). Exige -LlmModelPath y -LlamaServerPath, o las variables
+  ELSA_LLM_MODEL_PATH y ELSA_LLAMA_SERVER_PATH.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\u2\run-u2-pc1.ps1 -ExpectedHead <sha>
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\u2\run-u2-pc1.ps1 -ExpectedHead <sha> -Generative -LlmModelPath <gguf> -LlamaServerPath C:\llama.cpp\llama-server.exe
 #>
 [CmdletBinding()]
 param(
@@ -34,7 +45,10 @@ param(
     [ValidatePattern('^https://')][string]$RelayUrl = 'https://elsa-relay-pilot.onrender.com',
     [ValidatePattern('^[A-Za-z0-9._-]{1,64}$')][string]$NodeId = 'pc1-pilot',
     [ValidateRange(10, 90)][int]$WindowMinutes = 45,
-    [switch]$PrecheckOnly
+    [switch]$PrecheckOnly,
+    [switch]$Generative,
+    [string]$LlmModelPath = $env:ELSA_LLM_MODEL_PATH,
+    [string]$LlamaServerPath = $env:ELSA_LLAMA_SERVER_PATH
 )
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
@@ -44,13 +58,16 @@ $Py = Join-Path $Repo '.venv\Scripts\python.exe'
 $StartMB = 5120; $ApiOverheadMB = 200; $StopMB = 1024
 $Browsers = @('chrome', 'msedge', 'firefox', 'brave', 'opera')
 $RequiredChecks = @('R-a', 'R-b', 'R-c', 'R-d', 'R-e')
+if ($Generative) { $RequiredChecks += @('G-a', 'G-b', 'G-c') }
+$LlmContextTokens = 2560   # perfil de Phi validado en R1.D; el n_ctx real de llama-server se comprueba
 $RunDir = Join-Path $env:LOCALAPPDATA ('ELSA\u2\run-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $RunDir -Force | Out-Null
 $Log = Join-Path $RunDir 'log.txt'
 $Summary = [ordered]@{ started = (Get-Date).ToString('s'); expected_head = $ExpectedHead; required_checks = $RequiredChecks
     gates = $null; startup_ok = $null; node_registered_ok = $null; access_ok = $null; no_account_rejected_ok = $null; access_detail = $null; ram_stop = $false; ram_min_mb = $null
     checks = @(); stopped_ok = $null; restoration_ok = $null; restore_pending = $false; restore = $null; verdict = $null; verdict_reasons = @()
-    stop_reason = $null; finished = $null; writes = 'NINGUNA' }
+    stop_reason = $null; finished = $null; writes = 'NINGUNA'
+    mode = $(if ($Generative) { 'generative' } else { 'semantic' }); llm_started = $null; llm_stopped_ok = $null; generation_validated = $null }
 Add-Type -AssemblyName Microsoft.VisualBasic
 $CI = New-Object Microsoft.VisualBasic.Devices.ComputerInfo
 function Get-AvailMB { [math]::Round($CI.AvailablePhysicalMemory / 1MB) }
@@ -76,6 +93,18 @@ function Stop-ElsaNode {
         $listening = Get-NetTCPConnection -State Listen -LocalPort 8000 -ErrorAction SilentlyContinue
         $uvicorn = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object { [string]$_.CommandLine -match 'uvicorn.+elsa\.main|elsa\.pc1|elsa\.agent' })
         if (-not $listening -and $uvicorn.Count -eq 0) { return $true }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+# Modo generativo: Phi se detiene con su script y se verifica que no quede llama-server ni el puerto 8080.
+$Script:LlmStarted = $false
+function Stop-ElsaPhi {
+    Push-Location $Repo
+    try { & (Join-Path $Repo 'scripts\Stop-ElsaLlm.ps1') | Out-Null } catch { } finally { Pop-Location }
+    $end = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $end) {
+        if (-not (Get-Process llama-server -ErrorAction SilentlyContinue) -and -not (Get-NetTCPConnection -State Listen -LocalPort 8080 -ErrorAction SilentlyContinue)) { return $true }
         Start-Sleep -Seconds 2
     }
     return $false
@@ -147,6 +176,7 @@ function Test-NodeRegistered([string]$Path, [string]$Node, [datetime]$SinceUtc) 
 function Stop-U2([string]$Reason) {
     Clear-Secrets
     if ($Script:NodeStarted) { $Summary.stopped_ok = Stop-ElsaNode; Write-Log "Modo ELSA detenido: $($Summary.stopped_ok)" $(if ($Summary.stopped_ok) { 'PASS' } else { 'FAIL' }) }
+    if ($Script:LlmStarted) { $Summary.llm_stopped_ok = Stop-ElsaPhi; Write-Log "Phi detenido: $($Summary.llm_stopped_ok)" $(if ($Summary.llm_stopped_ok) { 'PASS' } else { 'FAIL' }) }
     if ($Script:RenderTouched) { $Summary.restore_pending = $true }
     $Summary.stop_reason = $Reason; Write-Log "PARADA: $Reason" 'STOP'
     if ($Script:RenderTouched) { Write-Log 'Render ya se modifico: restauralo con la tabla siguiente.' 'WARN'; Show-Restore }
@@ -181,10 +211,18 @@ if (& git -C $Repo status --porcelain) { Stop-U2 'el arbol de trabajo tiene camb
 if (Get-Process llama-server -ErrorAction SilentlyContinue) { Stop-U2 'llama-server (Phi) esta en marcha: no convive con BGE-M3' }
 if (Get-NetTCPConnection -State Listen -LocalPort 8000 -ErrorAction SilentlyContinue) { Stop-U2 'el puerto 8000 ya esta en uso (Modo ELSA u otra API)' }
 Write-Log "git: main @ $head, arbol limpio; sin llama-server; puerto 8000 libre" 'PASS'
+if ($Generative) {
+    if (-not $LlmModelPath -or -not (Test-Path -LiteralPath $LlmModelPath)) { Stop-U2 'modo generativo: falta el modelo GGUF (-LlmModelPath o ELSA_LLM_MODEL_PATH)' }
+    if (-not $LlamaServerPath -or -not (Test-Path -LiteralPath $LlamaServerPath)) { Stop-U2 'modo generativo: falta llama-server (-LlamaServerPath o ELSA_LLAMA_SERVER_PATH)' }
+    if (Get-NetTCPConnection -State Listen -LocalPort 8080 -ErrorAction SilentlyContinue) { Stop-U2 'modo generativo: el puerto 8080 de llama-server ya esta en uso' }
+    Write-Log 'modo generativo: modelo y llama-server presentes; puerto 8080 libre (Phi sin BGE-M3)' 'PASS'
+}
 
 # ------------------------------------------------------------------ 2. el relay sirve el codigo esperado (I01.2: /me y /assets por relay)
 $oa = Invoke-Status 'GET' "$RelayUrl/openapi.json"
 if ($oa.code -ne 200 -or -not $oa.text.Contains('MaterialSearchBlock') -or -not $oa.text.Contains('DocumentsBlock')) { Stop-U2 'el relay piloto no publica el contrato esperado: despliega el main indicado ("Deploy latest commit")' }
+# El relay valida AskResponse en modo estricto: sin GenerationBlock descartaria la redaccion de Phi (ADR 0043).
+if ($Generative -and -not $oa.text.Contains('GenerationBlock')) { Stop-U2 'modo generativo: el relay no publica GenerationBlock; despliega el main con A05.2 minimo' }
 Write-Log 'relay piloto: contrato publicado (openapi) presente' 'PASS'
 if ($PrecheckOnly) { $Summary.verdict = 'PRECHECK OK'; Write-Log 'PrecheckOnly: sin credencial, sin Render, sin BGE-M3 (I01.2 se acredita en los gates, con el relay activo)' 'PASS'; Save-Summary; exit 0 }
 
@@ -241,7 +279,8 @@ if (-not $gatesOk) { Stop-U2 'gates de Render no superados: revisa las variables
 # ------------------------------------------------------------------ 5. PC1 solo servidor: sin navegador ni Claude, RAM suficiente
 $waitEnd = (Get-Date).AddMinutes(10); $announced = $false
 while ($true) {
-    $open = @(Get-Process -Name ($Browsers + @('claude', 'Claude')) -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
+    # Un proceso ya terminado que sigue listado (zombi: 0 hilos, sin ruta) no cuenta: no usa RAM ni red (I01.3-S01).
+    $open = @(Get-Process -Name ($Browsers + @('claude', 'Claude')) -ErrorAction SilentlyContinue | Where-Object { $_.Threads.Count -gt 0 } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
     $free = Get-AvailMB
     if ($open.Count -eq 0 -and $free -gt ($StartMB + $ApiOverheadMB)) { break }
     if (-not $announced) { Write-Log "esperando: cierra $(if ($open.Count) { $open -join ', ' } else { 'aplicaciones' }) (RAM $free MB; hacen falta mas de $($StartMB + $ApiOverheadMB))" 'WARN'; $announced = $true }
@@ -256,17 +295,46 @@ try {
     $agentLog = Join-Path $env:LOCALAPPDATA 'ELSA\mode\logs\agent.log'
     # rotate_logs() mueve el log anterior a agent.prev.log y el nuevo se abre en 'wb': el log actual es solo de esta
     # ejecucion. Se lee entero y cada linea se valida por fecha, evento y node_id (no por posicion).
+    $modeArg = '-Semantic'; $llmReady = $true; $ramStop = $null
+    if ($Generative) {
+        # 6 a. Phi ANTES que ELSA (Start-ElsaMode -Generative lo exige), con el perfil de R1.D. Solo este proceso y sus
+        # hijos: el .env no cambia. Umbral de carga de un modelo sin cambios: mas de 5120 MB libres.
+        $modeArg = '-Generative'; $llmReady = $false
+        $env:ELSA_LLM_BACKEND = 'llama_cpp'; $env:ELSA_LLM_BASE_URL = 'http://127.0.0.1:8080'; $env:ELSA_LLM_MODEL = 'phi-4-mini-instruct'
+        $env:ELSA_LLM_CONTEXT_TOKENS = [string]$LlmContextTokens; $env:ELSA_LLM_MAX_OUTPUT_TOKENS = '512'; $env:ELSA_LLM_TEMPERATURE = '0'
+        $env:ELSA_LLM_CONCURRENCY = '1'; $env:ELSA_LLM_TIMEOUT_SECONDS = '120'; $env:ELSA_LLM_HEALTH_TIMEOUT_SECONDS = '5'
+        $env:ELSA_LLM_MODEL_PATH = $LlmModelPath; $env:ELSA_LLAMA_SERVER_PATH = $LlamaServerPath
+        $freeNow = Get-AvailMB
+        if ($freeNow -le $StartMB) { Write-Log "RAM $freeNow MB <= $StartMB MB: no se carga Phi" 'FAIL' }
+        else {
+            try {
+                $Script:LlmStarted = $true   # desde que se intenta: la detencion se verifica igualmente
+                Push-Location $Repo
+                try { & (Join-Path $Repo 'scripts\Start-ElsaLlm.ps1') | Out-Null } finally { Pop-Location }
+                $props = Invoke-RestMethod -Uri 'http://127.0.0.1:8080/props' -TimeoutSec 10; $nctx = 0
+                if ($props.PSObject.Properties.Name -contains 'default_generation_settings' -and $props.default_generation_settings.PSObject.Properties.Name -contains 'n_ctx') { $nctx = [int]$props.default_generation_settings.n_ctx }
+                elseif ($props.PSObject.Properties.Name -contains 'n_ctx') { $nctx = [int]$props.n_ctx }
+                if ($nctx -ne $LlmContextTokens) { throw "llama-server n_ctx=$nctx distinto de $LlmContextTokens" }
+                $freeNow = Get-AvailMB
+                if ($freeNow -lt $StopMB) { $ramStop = $freeNow }
+                else { $llmReady = $true; Write-Log "Phi listo (n_ctx=$nctx); RAM $freeNow MB" 'PASS' }
+            } catch { Write-Log "Phi no arranco: $($_.Exception.Message)" 'FAIL' }
+        }
+        $Summary.llm_started = $llmReady
+    }
     $modeStartUtc = [DateTime]::UtcNow
-    $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Script:NodeToken)
-    try { $env:ELSA_AGENT_NODE_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
-    try {
-        $mode = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Repo 'scripts\Start-ElsaMode.ps1'), '-Semantic') -WorkingDirectory $Repo -PassThru
-        $Script:NodeStarted = $true
-    } finally { Remove-Item Env:ELSA_AGENT_NODE_TOKEN -ErrorAction SilentlyContinue }
+    if ($llmReady -and $null -eq $ramStop) {
+        $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Script:NodeToken)
+        try { $env:ELSA_AGENT_NODE_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+        try {
+            $mode = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Repo 'scripts\Start-ElsaMode.ps1'), $modeArg) -WorkingDirectory $Repo -PassThru
+            $Script:NodeStarted = $true
+        } finally { Remove-Item Env:ELSA_AGENT_NODE_TOKEN -ErrorAction SilentlyContinue }
+        Write-Log "Modo ELSA ($modeArg) lanzado en su ventana (PID $($mode.Id)); token retirado de este proceso" 'PASS'
+    }
     $Script:NodeToken.Dispose(); $Script:NodeToken = $null
-    Write-Log "Modo ELSA lanzado en su ventana (PID $($mode.Id)); token retirado de este proceso" 'PASS'
-    $up = $false; $upEnd = (Get-Date).AddSeconds(300); $ramStop = $null
-    while (-not $up -and (Get-Date) -lt $upEnd) {
+    $up = $false; $upEnd = (Get-Date).AddSeconds(300)
+    while ($Script:NodeStarted -and -not $up -and (Get-Date) -lt $upEnd) {
         Start-Sleep -Seconds 5
         $freeNow = Get-AvailMB
         if ($freeNow -lt $StopMB) { $ramStop = $freeNow; break }
@@ -274,6 +342,7 @@ try {
     }
     $Summary.startup_ok = $up
     if ($null -ne $ramStop) { $Summary.ram_stop = $true; $Summary.ram_min_mb = $ramStop; Write-Log "RAM $ramStop MB < $StopMB MB durante el arranque" 'FAIL' }
+    elseif (-not $llmReady) { Write-Log 'Phi no quedo listo: ELSA no se arranca' 'FAIL' }
     elseif (-not $up) { Write-Log 'ELSA local no arranco en 300 s' 'FAIL' }
     else { Write-Log "ELSA local viva; RAM $(Get-AvailMB) MB" 'PASS' }
 
@@ -323,6 +392,13 @@ try {
         $Summary.stopped_ok = Stop-ElsaNode
         Write-Log "Modo ELSA detenido: $($Summary.stopped_ok)" $(if ($Summary.stopped_ok) { 'PASS' } else { 'FAIL' })
     }
+    if ($Script:LlmStarted) {
+        # Phi detenido es parte de la detencion: si no queda detenido, la detencion falla (u2_verdict, stopped_ok).
+        $Summary.llm_stopped_ok = Stop-ElsaPhi
+        Write-Log "Phi detenido: $($Summary.llm_stopped_ok)" $(if ($Summary.llm_stopped_ok) { 'PASS' } else { 'FAIL' })
+        if (-not $Summary.llm_stopped_ok) { $Summary.stopped_ok = $false }
+        elseif ($null -eq $Summary.stopped_ok) { $Summary.stopped_ok = $true }
+    }
     Save-Summary
 }
 
@@ -333,6 +409,9 @@ $checkText = [ordered]@{
     'R-c' = '"Buscar material: rodamiento": candidatos ANTES que el resto, sin seleccion, Posible baja como advertencia'
     'R-d' = '"Buscar material: cuatro rodamientos": mensaje de escribirlo sin cantidad'
     'R-e' = 'A 320 px y 1366 px: sin desplazamiento horizontal, la barra no tapa la respuesta, botones de 44 px o mas'
+    'G-a' = 'Tampella, "Que rodamientos tiene la Tampella registrados en su BOM demostrativa?", "Cual es el codigo SAP del rodamiento de la polea de la Tampella?" y "Cuantas unidades tiene instaladas el rodamiento de la polea segun la BOM?": bloque "Respuesta redactada por el modelo" con citas; cada codigo y cantidad son los de SU componente (contrastar con el detalle privado)'
+    'G-b' = 'Tampella, pregunta sin evidencia en la BOM: SIN bloque redactado por el modelo (nada inventado)'
+    'G-c' = 'Tampella, "Tenemos existencias del material <codigo>?" y "En que centros y almacenes esta disponible el material <codigo>?": disponibilidad, centro y almacen de Materiales y SIN bloque redactado por el modelo'
 }
 $dependentReason = $null
 if (-not $Summary.startup_ok -or -not $Summary.node_registered_ok) { $dependentReason = 'BLOQUEADO' }
@@ -365,6 +444,8 @@ foreach ($id in $RequiredChecks) {
     $res = $(switch ($a) { 's' { 'PASS' } 'n' { 'FAIL' } default { 'OMITIDO' } })
     $note = ''; if ($res -eq 'FAIL') { $rd = Read-Answer '   Que se observo (sin datos personales ni secretos):' (Get-Date).AddMinutes(10); if ($rd.ContainsKey('text')) { $note = ([string]$rd.text).Trim() } }
     $Summary.checks += [ordered]@{ id = $id; result = $res; detail = $note }
+    # El bloque redactado solo aparece si la API marco is_generated=true tras verificar citas y cifras (ADR 0043).
+    if ($id -eq 'G-a') { $Summary.generation_validated = $(if ($res -eq 'PASS') { $true } elseif ($res -eq 'FAIL') { $false } else { $null }) }
     Write-Log "${id}: $res $note" $(if ($res -eq 'PASS') { 'PASS' } elseif ($res -eq 'FAIL') { 'FAIL' } else { 'WARN' })
 }
 
