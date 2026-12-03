@@ -279,7 +279,8 @@ if (-not $gatesOk) { Stop-U2 'gates de Render no superados: revisa las variables
 # ------------------------------------------------------------------ 5. PC1 solo servidor: sin navegador ni Claude, RAM suficiente
 $waitEnd = (Get-Date).AddMinutes(10); $announced = $false
 while ($true) {
-    $open = @(Get-Process -Name ($Browsers + @('claude', 'Claude')) -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
+    # Un proceso ya terminado que sigue listado (zombi: 0 hilos, sin ruta) no cuenta: no usa RAM ni red (I01.3-S01).
+    $open = @(Get-Process -Name ($Browsers + @('claude', 'Claude')) -ErrorAction SilentlyContinue | Where-Object { $_.Threads.Count -gt 0 } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
     $free = Get-AvailMB
     if ($open.Count -eq 0 -and $free -gt ($StartMB + $ApiOverheadMB)) { break }
     if (-not $announced) { Write-Log "esperando: cierra $(if ($open.Count) { $open -join ', ' } else { 'aplicaciones' }) (RAM $free MB; hacen falta mas de $($StartMB + $ApiOverheadMB))" 'WARN'; $announced = $true }
