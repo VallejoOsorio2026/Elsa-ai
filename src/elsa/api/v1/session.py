@@ -17,6 +17,8 @@ configuración prohíbe ese adaptador fuera de DEV. En cualquier otro
 ambiente la lista viene vacía y la identidad la emite Materiales.
 """
 
+import re
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
@@ -74,14 +76,15 @@ class SessionContext(BaseModel):
 def _identity_login(settings: Settings) -> IdentityLogin | None:
     """Datos públicos para iniciar sesión contra Materiales, o ``None``.
 
-    Nunca expone una clave que no sea la publicable: una ``sb_secret_`` o una de
-    ``service_role`` se rechaza aquí aunque alguien la haya puesto por error en la
-    configuración (falla cerrado: sin formulario, queda el acceso por token).
+    Solo expone una clave publicable con el prefijo ``sb_publishable_`` y algo más. Cualquier
+    otra (``sb_secret_``, un JWT ``anon`` o ``service_role``, un valor vacío tras el prefijo)
+    se rechaza aunque esté en la configuración: falla cerrado, sin formulario, y queda el
+    acceso por token.
     """
     url, key = settings.materials_supabase_url, settings.materials_api_key
     if settings.auth_provider is not AuthProvider.SUPABASE or not url or not key:
         return None
-    if key.startswith("sb_secret_") or "service_role" in key:
+    if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
         return None
     return IdentityLogin(auth_url=url.rstrip("/") + "/auth/v1", publishable_key=key)
 

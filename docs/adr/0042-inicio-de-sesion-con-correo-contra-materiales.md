@@ -28,8 +28,9 @@ demostración grabada desde el navegador.
    `ELSA_AUTH_PROVIDER=supabase` y Materiales configurado.
    - **Contenido:** `{provider: "supabase", auth_url: "<materiales>/auth/v1", publishable_key}`. La clave es la
      publicable, pública por diseño.
-   - **Protección:** si la clave configurada parece secreta (`sb_secret_…` o `service_role`), no se publica y el campo
-     queda en `null` (falla cerrado; queda el acceso por token).
+   - **Protección:** solo se publica una clave con la forma `sb_publishable_<caracteres>`. Cualquier otra
+     (`sb_secret_…`, un JWT `anon` o `service_role`, un valor vacío tras el prefijo) deja el campo en `null`: falla
+     cerrado y queda el acceso por token.
    - **Demostración fake:** sin cambios; `identity_login` es `null`.
 2. **Autenticación desde el navegador.**
    - **Petición:** `POST <auth_url>/token?grant_type=password` con `apikey` = la clave publicable.

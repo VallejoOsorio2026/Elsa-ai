@@ -84,5 +84,12 @@ def test_the_fake_demo_offers_no_password_login(client: TestClient) -> None:
 
 
 def test_a_secret_key_is_never_published_even_if_misconfigured() -> None:
-    for key in ("sb_secret_do_not_publish", "eyJ.service_role.token"):
+    for key in (
+        "sb_secret_do_not_publish",
+        "eyJ.service_role.token",
+        "eyJhbGciOiJIUzI1NiJ9.anon.legacy",
+        "sb_publishable_",
+        "publishable-key",
+        "sb_publishable_ok sb_secret_x",
+    ):
         assert _supabase_context(key)["identity_login"] is None

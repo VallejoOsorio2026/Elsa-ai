@@ -140,7 +140,7 @@ Recoge el [ADR 0043](adr/0043-redaccion-con-phi-sobre-la-bom-publicada.md). Lo q
 | Permiso temporal | Lectura sobre `mantenimiento/tampella` para el **usuario de prueba** existente (`0f81ed70…`) |
 | Cuentas | La administradora existente (`9ae501b3…`) importa y concede; la revisión la hace la misma cuenta o un revisor existente, según la separación de funciones |
 | Sin tocar | Materiales, otros activos, usuarios y permisos de otros equipos |
-| Reversión | Revocar el permiso (`POST /admin/users/{id}/grants/revoke`) y retirar la versión publicada con el mecanismo de reversión de la revisión (`POST .../reviews/{id}/revert`). Todo queda en la auditoría |
+| Reversión | Revocar el permiso (`POST /admin/users/{id}/grants/revoke`) corta el acceso del usuario de prueba. **Revertir la revisión no despublica** una BOM ya publicada: la versión sigue vigente hasta que otra la reemplace. Por eso el ejecutor verifica el contenido exacto (2 códigos, 3 modos) **antes** de aprobar y publicar. Todo queda en la auditoría |
 
 Después, **solo lectura:** lookup de los 2 códigos en Materiales con el JWT del usuario de prueba.
 
